@@ -17,7 +17,7 @@ const video: MediaFile = {
 };
 
 describe('FacebookPublisher video thumbnails', () => {
-  const publisher = new FacebookPublisher({} as Pool, [0, 0, 0]);
+  const publisher = new FacebookPublisher({} as Pool, [0, 0, 0], mockedAxios);
 
   beforeEach(() => {
     jest.resetAllMocks();

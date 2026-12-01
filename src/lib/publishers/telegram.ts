@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { fetchWithTimeout } from './http';
 
 const logger = createLogger('TelegramPublisher');
 
@@ -190,7 +191,7 @@ export class TelegramPublisher {
 
     try {
       // Get channel info
-      const chatResponse = await fetch(`${baseUrl}/getChat`, {
+      const chatResponse = await fetchWithTimeout(`${baseUrl}/getChat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: channelId }),
@@ -207,7 +208,7 @@ export class TelegramPublisher {
       }
 
       // Check bot is admin
-      const adminsResponse = await fetch(`${baseUrl}/getChatAdministrators`, {
+      const adminsResponse = await fetchWithTimeout(`${baseUrl}/getChatAdministrators`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ chat_id: channelId }),
@@ -219,7 +220,7 @@ export class TelegramPublisher {
       }
 
       // Get bot info to check if it's in admin list
-      const meResponse = await fetch(`${baseUrl}/getMe`);
+      const meResponse = await fetchWithTimeout(`${baseUrl}/getMe`);
       const meData = await meResponse.json();
       if (!meData.ok) {
         return { valid: false, error: 'Could not verify bot identity' };
@@ -271,7 +272,7 @@ export class TelegramPublisher {
    */
   async getBotUsername(): Promise<string | null> {
     try {
-      const response = await fetch(
+      const response = await fetchWithTimeout(
         `https://api.telegram.org/bot${this.botToken}/getMe`
       );
       const data = await response.json();
@@ -286,7 +287,7 @@ export class TelegramPublisher {
    */
   async getBotInfo(): Promise<{ id: string; username: string } | null> {
     try {
-      const response = await fetch(
+      const response = await fetchWithTimeout(
         `https://api.telegram.org/bot${this.botToken}/getMe`
       );
       const data = await response.json();
@@ -321,7 +322,7 @@ export class TelegramPublisher {
         const endpoint = isVideo ? 'sendVideo' : 'sendPhoto';
         const mediaKey = isVideo ? 'video' : 'photo';
 
-        const response = await fetch(`${baseUrl}/${endpoint}`, {
+        const response = await fetchWithTimeout(`${baseUrl}/${endpoint}`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -347,7 +348,7 @@ export class TelegramPublisher {
           parse_mode: i === 0 && text ? 'HTML' : undefined,
         }));
 
-        const response = await fetch(`${baseUrl}/sendMediaGroup`, {
+        const response = await fetchWithTimeout(`${baseUrl}/sendMediaGroup`, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
@@ -364,7 +365,7 @@ export class TelegramPublisher {
       }
     } else {
       // Text-only message
-      const response = await fetch(`${baseUrl}/sendMessage`, {
+      const response = await fetchWithTimeout(`${baseUrl}/sendMessage`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({

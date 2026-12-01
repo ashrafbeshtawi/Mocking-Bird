@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { fetchWithTimeout } from './http';
 import {
   TIKTOK_API_URL,
   TIKTOK_REVOKE_URL,
@@ -76,7 +77,7 @@ export function chunkPlan(size: number): { chunkSize: number; totalChunkCount: n
 export async function refreshTikTokToken(
   refreshToken: string
 ): Promise<{ access_token: string; refresh_token: string; expires_in: number } | null> {
-  const response = await fetch(TIKTOK_TOKEN_URL, {
+  const response = await fetchWithTimeout(TIKTOK_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -108,7 +109,7 @@ export async function revokeTikTokTokens(
           ? token.access_token
           : (await refreshTikTokToken(token.refresh_token))?.access_token;
         if (!accessToken) return;
-        const response = await fetch(TIKTOK_REVOKE_URL, {
+        const response = await fetchWithTimeout(TIKTOK_REVOKE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
@@ -198,7 +199,7 @@ export class TikTokPublisher {
     const accessToken = await this.freshAccessToken(token);
 
     // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(videos[0].publicUrl);
+    const download = await fetchWithTimeout(videos[0].publicUrl);
     if (!download.ok) throw new Error(`Could not download video ${videos[0].publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/mp4';
     const bytes = new Uint8Array(await download.arrayBuffer());
@@ -225,7 +226,7 @@ export class TikTokPublisher {
     for (let index = 0; index < totalChunkCount; index++) {
       const start = index * chunkSize;
       const end = index === totalChunkCount - 1 ? bytes.byteLength : start + chunkSize;
-      const upload = await fetch(upload_url, {
+      const upload = await fetchWithTimeout(upload_url, {
         method: 'PUT',
         headers: {
           'Content-Type': contentType,
@@ -240,7 +241,7 @@ export class TikTokPublisher {
 
   /** POSTs JSON to a TikTok API path and returns its data, or throws TikTok's error. */
   private async call<T>(accessToken: string, path: string, body: object, action: string): Promise<T> {
-    const response = await fetch(`${TIKTOK_API_URL}${path}`, {
+    const response = await fetchWithTimeout(`${TIKTOK_API_URL}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify(body),
