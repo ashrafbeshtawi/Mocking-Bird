@@ -1,7 +1,8 @@
-import axios from 'axios';
+import axios, { type AxiosInstance } from 'axios';
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { createPublishHttp } from './http';
 
 const logger = createLogger('InstagramPublisher');
 
@@ -41,7 +42,7 @@ export interface InstagramPublishOptions {
 type MediaType = 'IMAGE' | 'VIDEO' | 'CAROUSEL_ALBUM' | 'REELS' | 'STORIES';
 
 export class InstagramPublisher {
-  constructor(private pool: Pool) {}
+  constructor(private pool: Pool, private http: AxiosInstance = createPublishHttp()) {}
 
   /**
    * Fetches Instagram account tokens by joining with Facebook pages
@@ -169,7 +170,7 @@ export class InstagramPublisher {
     }
 
     try {
-      const response = await axios.post(
+      const response = await this.http.post(
         `${GRAPH_API_BASE}/${instagramAccountId}/media`,
         null,
         { params }
@@ -222,7 +223,7 @@ export class InstagramPublisher {
     }
 
     try {
-      const response = await axios.post(
+      const response = await this.http.post(
         `${GRAPH_API_BASE}/${instagramAccountId}/media`,
         null,
         { params }
@@ -258,7 +259,7 @@ export class InstagramPublisher {
     accessToken: string
   ): Promise<{ status: string; statusCode?: string }> {
     try {
-      const response = await axios.get(`${GRAPH_API_BASE}/${containerId}`, {
+      const response = await this.http.get(`${GRAPH_API_BASE}/${containerId}`, {
         params: {
           access_token: accessToken,
           fields: 'status_code,status',
@@ -350,7 +351,7 @@ export class InstagramPublisher {
     });
 
     try {
-      const response = await axios.post(
+      const response = await this.http.post(
         `${GRAPH_API_BASE}/${instagramAccountId}/media_publish`,
         null,
         {
@@ -403,7 +404,7 @@ export class InstagramPublisher {
 
       try {
         // Try to check if container exists and is accessible
-        const response = await axios.get(`${GRAPH_API_BASE}/${containerId}`, {
+        const response = await this.http.get(`${GRAPH_API_BASE}/${containerId}`, {
           params: {
             access_token: accessToken,
             fields: 'id,status',

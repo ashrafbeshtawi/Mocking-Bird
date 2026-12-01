@@ -1,8 +1,9 @@
 import { Pool } from 'pg';
-import { TwitterApi } from 'twitter-api-v2';
+import { ApiRequestError, TwitterApi } from 'twitter-api-v2';
 import { MediaFile } from '@/types/interfaces';
 import { SendTweetV2Params } from 'twitter-api-v2/dist/esm/types/v2/tweet.definition.v2';
 import { createLogger } from '@/lib/logger';
+import { publishTimeoutPlugin } from './http';
 
 const logger = createLogger('TwitterPublisherV1');
 
@@ -27,6 +28,16 @@ export interface TwitterPublishError {
     code?: string;
     details?: unknown;
   };
+}
+
+/**
+ * The network error behind an ApiRequestError. twitter-api-v2 stores it as
+ * `_options.error`, while its `requestError` getter reads `_options.requestError`
+ * and so returns undefined; read both.
+ */
+export function requestErrorCause(error: ApiRequestError): Error | undefined {
+  const options = (error as unknown as { _options?: { error?: Error } })._options;
+  return error.requestError ?? options?.error;
 }
 
 export class TwitterPublisherV1 {
@@ -77,12 +88,15 @@ export class TwitterPublisherV1 {
   }
 
   private getClient(account: TwitterAccountTokenV1) {
-    return new TwitterApi({
-      appKey: this.consumerKey,
-      appSecret: this.consumerSecret,
-      accessToken: account.oauth_token,
-      accessSecret: account.oauth_token_secret,
-    });
+    return new TwitterApi(
+      {
+        appKey: this.consumerKey,
+        appSecret: this.consumerSecret,
+        accessToken: account.oauth_token,
+        accessSecret: account.oauth_token_secret,
+      },
+      { plugins: [publishTimeoutPlugin()] }
+    );
   }
 
   async publishToAccounts(
@@ -127,7 +141,11 @@ export class TwitterPublisherV1 {
         let errorCode: string | undefined;
         let errorDetails: unknown;
 
-        if (error instanceof Error) {
+        if (error instanceof ApiRequestError) {
+          // Network-level failure (e.g. the publish timeout): the wrapper only says "Request failed."
+          const cause = requestErrorCause(error);
+          errorMessage = cause ? `${error.message} ${cause.message}` : error.message;
+        } else if (error instanceof Error) {
           errorMessage = error.message;
         }
 

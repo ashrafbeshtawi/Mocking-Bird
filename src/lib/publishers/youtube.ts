@@ -3,6 +3,7 @@ import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
 import { GOOGLE_REVOKE_URL, GOOGLE_TOKEN_URL, YOUTUBE_TITLE_MAX } from '@/lib/youtube';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
+import { fetchWithTimeout } from './http';
 
 const logger = createLogger('YouTubePublisher');
 
@@ -71,7 +72,7 @@ export async function revokeYouTubeTokens(refreshTokens: string[]): Promise<void
   await Promise.all(
     refreshTokens.map(async (token) => {
       try {
-        const response = await fetch(GOOGLE_REVOKE_URL, {
+        const response = await fetchWithTimeout(GOOGLE_REVOKE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({ token }),
@@ -139,12 +140,12 @@ export class YouTubePublisher {
     const accessToken = await this.freshAccessToken(token);
 
     // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(video.publicUrl);
+    const download = await fetchWithTimeout(video.publicUrl);
     if (!download.ok) throw new Error(`Could not download video ${video.publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/*';
     const bytes = await download.arrayBuffer();
 
-    const session = await fetch(UPLOAD_URL, {
+    const session = await fetchWithTimeout(UPLOAD_URL, {
       method: 'POST',
       headers: {
         Authorization: `Bearer ${accessToken}`,
@@ -161,7 +162,7 @@ export class YouTubePublisher {
     const uploadUrl = session.headers.get('location');
     if (!uploadUrl) throw new Error('YouTube did not return an upload URL.');
 
-    const upload = await fetch(uploadUrl, {
+    const upload = await fetchWithTimeout(uploadUrl, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': contentType },
       body: bytes,
@@ -195,12 +196,12 @@ export class YouTubePublisher {
   }
 
   private async setThumbnail(accessToken: string, videoId: string, thumbnailUrl: string): Promise<void> {
-    const image = await fetch(thumbnailUrl);
+    const image = await fetchWithTimeout(thumbnailUrl);
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }
 
-    const response = await fetch(`${THUMBNAIL_URL}?videoId=${encodeURIComponent(videoId)}&uploadType=media`, {
+    const response = await fetchWithTimeout(`${THUMBNAIL_URL}?videoId=${encodeURIComponent(videoId)}&uploadType=media`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'image/jpeg' },
       body: await image.arrayBuffer(),
@@ -222,7 +223,7 @@ export class YouTubePublisher {
     if (new Date(token.expires_at).getTime() - Date.now() > TOKEN_EXPIRY_MARGIN_MS) {
       return token.access_token;
     }
-    const response = await fetch(GOOGLE_TOKEN_URL, {
+    const response = await fetchWithTimeout(GOOGLE_TOKEN_URL, {
       method: 'POST',
       headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({

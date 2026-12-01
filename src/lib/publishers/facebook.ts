@@ -1,10 +1,11 @@
 // /lib/publishers/facebook.ts
-import axios from 'axios';
+import axios, { type AxiosInstance } from 'axios';
 import { Pool } from 'pg';
 import FormData from 'form-data';
 import { MediaFile } from '@/types/interfaces';
 import { createLogger } from '@/lib/logger';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
+import { createPublishHttp } from './http';
 
 const logger = createLogger('FacebookPublisher');
 
@@ -38,7 +39,11 @@ export interface FacebookPublishOptions {
 }
 
 export class FacebookPublisher {
-  constructor(private pool: Pool, private thumbnailRetryDelaysMs = THUMBNAIL_RETRY_DELAYS_MS) {}
+  constructor(
+    private pool: Pool,
+    private thumbnailRetryDelaysMs = THUMBNAIL_RETRY_DELAYS_MS,
+    private http: AxiosInstance = createPublishHttp()
+  ) {}
 
   async getPageTokens(userId: string, pageIds: string[]): Promise<FacebookPageToken[]> {
     logger.info('Starting Facebook page token retrieval', { userId, pageCount: pageIds.length });
@@ -104,7 +109,7 @@ export class FacebookPublisher {
     formData.append('published', publishNow ? 'true' : 'false');
 
     try {
-      const response = await axios.post(endpoint, formData, {
+      const response = await this.http.post(endpoint, formData, {
         headers: {
           ...formData.getHeaders(),
           Authorization: `Bearer ${accessToken}`,
@@ -156,11 +161,11 @@ export class FacebookPublisher {
       await retryThumbnail(
         async () => {
           try {
-            const image = await axios.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' });
+            const image = await this.http.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' });
             const formData = new FormData();
             formData.append('source', Buffer.from(image.data), { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
             formData.append('is_preferred', 'true');
-            await axios.post(`https://graph.facebook.com/v19.0/${videoId}/thumbnails`, formData, {
+            await this.http.post(`https://graph.facebook.com/v19.0/${videoId}/thumbnails`, formData, {
               headers: { ...formData.getHeaders(), Authorization: `Bearer ${accessToken}` },
             });
           } catch (error) {
@@ -189,7 +194,7 @@ export class FacebookPublisher {
     accessToken: string, 
     text: string
   ): Promise<unknown> {
-    const response = await axios.post(
+    const response = await this.http.post(
       `https://graph.facebook.com/v19.0/${pageId}/feed`,
       { message: text },
       { 
@@ -222,7 +227,7 @@ export class FacebookPublisher {
       postData.message = text;
     }
 
-    const response = await axios.post(
+    const response = await this.http.post(
       `https://graph.facebook.com/v19.0/${pageId}/feed`,
       postData,
       {
