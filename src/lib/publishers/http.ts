@@ -1,5 +1,6 @@
 // /lib/publishers/http.ts
 import axios, { type AxiosInstance } from 'axios';
+import type { ITwitterApiClientPlugin } from 'twitter-api-v2';
 
 /**
  * Upper bound for a single publisher HTTP call (upload, post, status poll,
@@ -21,4 +22,16 @@ export function fetchWithTimeout(
   timeoutMs = PUBLISH_TIMEOUT_MS
 ): Promise<Response> {
   return fetch(input, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
+}
+
+/**
+ * twitter-api-v2 plugin that gives every request (media upload chunks, tweet)
+ * a socket timeout, unless the call sets its own. The client has no default.
+ */
+export function publishTimeoutPlugin(timeoutMs = PUBLISH_TIMEOUT_MS): ITwitterApiClientPlugin {
+  return {
+    onBeforeRequestConfig({ params }) {
+      params.timeout ??= timeoutMs;
+    },
+  };
 }

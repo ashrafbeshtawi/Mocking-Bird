@@ -1,17 +1,20 @@
 import { MediaFile } from '@/types/interfaces';
 import { ProcessedMedia, ReportLogger, CloudinaryMediaInfo } from '../types';
 import { createLogger } from '@/lib/logger';
+import { PUBLISH_TIMEOUT_MS, fetchWithTimeout } from '@/lib/publishers/http';
 
 const logger = createLogger('MediaValidator');
 
 /**
- * Downloads a file from a URL and returns it as a buffer
+ * Downloads a file from a URL and returns it as a buffer. Aborts after
+ * `timeoutMs` (body included), so a stalled download can't hang the publish.
  */
 async function downloadToBuffer(
   url: string,
-  filename: string
+  filename: string,
+  timeoutMs: number
 ): Promise<{ buffer: Buffer; contentType: string }> {
-  const response = await fetch(url);
+  const response = await fetchWithTimeout(url, {}, timeoutMs);
 
   if (!response.ok) {
     throw new Error(`Failed to download ${filename}: ${response.status} ${response.statusText}`);
@@ -30,7 +33,8 @@ async function downloadToBuffer(
  */
 export async function processCloudinaryMedia(
   cloudinaryMedia: CloudinaryMediaInfo[],
-  reportLogger?: ReportLogger
+  reportLogger?: ReportLogger,
+  timeoutMs = PUBLISH_TIMEOUT_MS
 ): Promise<ProcessedMedia> {
   const processedFiles: MediaFile[] = [];
   const errors: string[] = [];
@@ -52,7 +56,8 @@ export async function processCloudinaryMedia(
 
       const { buffer, contentType } = await downloadToBuffer(
         media.publicUrl,
-        media.originalFilename
+        media.originalFilename,
+        timeoutMs
       );
 
       // Determine mimetype from Cloudinary info or downloaded content-type
@@ -74,8 +79,10 @@ export async function processCloudinaryMedia(
         `Successfully downloaded: ${media.originalFilename} (${mimetype}, ${(buffer.length / 1024).toFixed(2)}KB)`
       );
     } catch (error) {
+      // An abort rejects with a DOMException, which is not always an Error instance.
+      const reason = (error as { message?: unknown } | null)?.message;
       const errorMsg = `Failed to download ${media.originalFilename}: ${
-        error instanceof Error ? error.message : 'Unknown error'
+        typeof reason === 'string' && reason ? reason : 'Unknown error'
       }`;
       errors.push(errorMsg);
       logger.error(errorMsg, error);

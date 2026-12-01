@@ -5,7 +5,7 @@ jest.mock('twitter-api-v2', () => {
   return { ...actual, TwitterApi: jest.fn(() => ({ v2: { tweet: mockTweet } })) };
 });
 
-import { ApiResponseError } from 'twitter-api-v2';
+import { ApiRequestError, ApiResponseError, TwitterApi } from 'twitter-api-v2';
 import type { Pool } from 'pg';
 import { TwitterPublisherV1 } from '@/lib/publishers/twitterv1.1';
 
@@ -74,5 +74,26 @@ describe('TwitterPublisherV1 failure messages', () => {
     const { failed } = await publisher.publishToAccounts('hello', [account]);
 
     expect(failed[0].error.message).toBe('socket hang up');
+  });
+
+  it('names the network error behind a failed request, e.g. the publish timeout', async () => {
+    mockTweet.mockRejectedValue(
+      new ApiRequestError('Request failed.', { request: {} as never, error: new Error('Request timeout.') })
+    );
+
+    const { failed } = await publisher.publishToAccounts('hello', [account]);
+
+    expect(failed[0].error.message).toBe('Request failed. Request timeout.');
+  });
+
+  it('builds the X client with the publish timeout plugin', async () => {
+    mockTweet.mockResolvedValue({ data: { id: '1' } });
+
+    await publisher.publishToAccounts('hello', [account]);
+
+    expect(TwitterApi).toHaveBeenLastCalledWith(
+      expect.objectContaining({ accessToken: 't' }),
+      { plugins: [expect.objectContaining({ onBeforeRequestConfig: expect.any(Function) })] }
+    );
   });
 });

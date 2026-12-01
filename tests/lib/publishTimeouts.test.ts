@@ -6,7 +6,10 @@ import type { AddressInfo } from 'net';
 import type { Pool } from 'pg';
 import { FacebookPublisher } from '@/lib/publishers/facebook';
 import { InstagramPublisher } from '@/lib/publishers/instagram';
-import { PUBLISH_TIMEOUT_MS, createPublishHttp, fetchWithTimeout } from '@/lib/publishers/http';
+import { ApiRequestError, TwitterApi } from 'twitter-api-v2';
+import { PUBLISH_TIMEOUT_MS, createPublishHttp, fetchWithTimeout, publishTimeoutPlugin } from '@/lib/publishers/http';
+import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { requestErrorCause } from '@/lib/publishers/twitterv1.1';
 
 // Accepts every connection and never answers, like a stalled Graph API call.
 let server: http.Server;
@@ -84,5 +87,34 @@ describe('publisher HTTP timeouts', () => {
     const pending = fetchWithTimeout(baseUrl, { signal: controller.signal }, 60_000);
     controller.abort();
     await expect(pending).rejects.toThrow(/abort/i);
+  });
+
+  it('a hung Cloudinary download ends as a media error instead of hanging the publish', async () => {
+    const result = await processCloudinaryMedia(
+      [{ publicId: 'a', publicUrl: `${baseUrl}/a.jpg`, resourceType: 'image', format: 'jpg', originalFilename: 'a.jpg' }],
+      undefined,
+      100
+    );
+
+    expect(result.files).toEqual([]);
+    expect(result.allFailed).toBe(true);
+    expect(result.errors[0]).toMatch(/a\.jpg.*(timeout|abort)/i);
+  });
+
+  it('the X client plugin times out a hung request', async () => {
+    const client = new TwitterApi(
+      { appKey: 'k', appSecret: 's', accessToken: 't', accessSecret: 'x' },
+      { plugins: [publishTimeoutPlugin(100)] }
+    );
+
+    const error = await client.v2.get(`${baseUrl}/2/tweets`).catch((e: unknown) => e);
+    expect(error).toBeInstanceOf(ApiRequestError);
+    expect(requestErrorCause(error as ApiRequestError)?.message).toMatch(/timeout/i);
+  });
+
+  it('the X client plugin keeps a timeout the call set itself', () => {
+    const params = { url: '/', method: 'GET', timeout: 5 };
+    publishTimeoutPlugin(100).onBeforeRequestConfig!({ params } as never);
+    expect(params.timeout).toBe(5);
   });
 });
