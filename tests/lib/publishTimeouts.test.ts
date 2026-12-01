@@ -2,7 +2,7 @@
  * @jest-environment node
  */
 import http from 'http';
-import type { AddressInfo } from 'net';
+import net, { type AddressInfo } from 'net';
 import type { Pool } from 'pg';
 import { FacebookPublisher } from '@/lib/publishers/facebook';
 import { InstagramPublisher } from '@/lib/publishers/instagram';
@@ -102,14 +102,29 @@ describe('publisher HTTP timeouts', () => {
   });
 
   it('the X client plugin times out a hung request', async () => {
+    // twitter-api-v2 sends every request over https, and the HTTP server above answers a TLS
+    // handshake with 400. A raw TCP server that accepts and stays silent stalls the handshake.
+    const sockets: net.Socket[] = [];
+    const silent = net.createServer((socket) => sockets.push(socket));
+    await new Promise<void>((resolve) => silent.listen(0, '127.0.0.1', resolve));
+    const { port } = silent.address() as AddressInfo;
+
     const client = new TwitterApi(
       { appKey: 'k', appSecret: 's', accessToken: 't', accessSecret: 'x' },
       { plugins: [publishTimeoutPlugin(100)] }
     );
 
-    const error = await client.v2.get(`${baseUrl}/2/tweets`).catch((e: unknown) => e);
-    expect(error).toBeInstanceOf(ApiRequestError);
-    expect(requestErrorCause(error as ApiRequestError)?.message).toMatch(/timeout/i);
+    try {
+      // An empty prefix keeps the client from prepending https://api.x.com/2/.
+      const error = await client.v2
+        .get(`https://127.0.0.1:${port}/2/tweets`, {}, { prefix: '' })
+        .catch((e: unknown) => e);
+      expect(error).toBeInstanceOf(ApiRequestError);
+      expect(requestErrorCause(error as ApiRequestError)?.message).toMatch(/timeout/i);
+    } finally {
+      sockets.forEach((socket) => socket.destroy());
+      await new Promise((resolve) => silent.close(resolve));
+    }
   });
 
   it('the X client plugin keeps a timeout the call set itself', () => {
