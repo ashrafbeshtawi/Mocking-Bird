@@ -70,6 +70,84 @@ describe('FacebookPublisher video thumbnails', () => {
     expect(successful[0].warning).toBeUndefined();
   });
 
+  it('reports a page as published with a warning when a later video fails', async () => {
+    let videoUploads = 0;
+    mockedAxios.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/p1/videos') && ++videoUploads === 2) throw new Error('Upload timed out');
+      return { data: { id: `v${videoUploads}` } };
+    });
+    const second: MediaFile = { ...video, filename: 'teaser.mp4', thumbnailUrl: undefined };
+
+    const { successful, failed } = await publisher.publishToPages(
+      { text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }, second] },
+      [page]
+    );
+
+    expect(failed).toEqual([]);
+    expect(successful).toEqual([
+      {
+        platform: 'facebook',
+        page_id: 'p1',
+        result: { video_posts: ['v1'], partial: true },
+        warning:
+          'launch.mp4 was published, but teaser.mp4 failed: Upload timed out. ' +
+          'Post the rest by hand: a retry would publish the videos again.',
+      },
+    ]);
+  });
+
+  it('reports a page as published with a warning when the photo post after a video fails', async () => {
+    mockedAxios.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/p1/feed')) throw new Error('Invalid parameter');
+      return { data: { id: url.endsWith('/videos') ? 'v1' : 'ph1' } };
+    });
+    const photo: MediaFile = { buffer: Buffer.from('img'), filename: 'poster.jpg', mimetype: 'image/jpeg' };
+
+    const { successful, failed } = await publisher.publishToPages(
+      { text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }, photo] },
+      [page]
+    );
+
+    expect(failed).toEqual([]);
+    expect(successful[0].result).toEqual({ separate_posts: ['v1'], partial: true });
+    expect(successful[0].warning).toBe(
+      'launch.mp4 was published, but the photo post (poster.jpg) failed: Invalid parameter. ' +
+        'Post the rest by hand: a retry would publish the videos again.'
+    );
+  });
+
+  it('keeps a thumbnail warning next to the partial-publish warning', async () => {
+    let videoUploads = 0;
+    mockedAxios.post.mockImplementation(async (url: string) => {
+      if (url.endsWith('/thumbnails')) throw new Error('Permissions error');
+      if (url.endsWith('/p1/videos') && ++videoUploads === 2) throw new Error('Upload timed out');
+      return { data: { id: 'v1' } };
+    });
+
+    const { successful } = await publisher.publishToPages(
+      { text: 'Launch', files: [video, { ...video, filename: 'teaser.mp4' }] },
+      [page]
+    );
+
+    expect(successful[0].warning).toBe(
+      'launch.mp4 was published, but its thumbnail was not set: Permissions error ' +
+        'launch.mp4 was published, but teaser.mp4 failed: Upload timed out. ' +
+        'Post the rest by hand: a retry would publish the videos again.'
+    );
+  });
+
+  it('still fails the page when the first video fails, so it can be retried', async () => {
+    mockedAxios.post.mockRejectedValue(new Error('Upload timed out'));
+
+    const { successful, failed } = await publisher.publishToPages(
+      { text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }] },
+      [page]
+    );
+
+    expect(successful).toEqual([]);
+    expect(failed).toEqual([{ platform: 'facebook', page_id: 'p1', error: { message: 'Upload timed out' } }]);
+  });
+
   it('does not touch thumbnails for a video without one', async () => {
     mockedAxios.post.mockResolvedValue({ data: { id: 'v1' } });
 

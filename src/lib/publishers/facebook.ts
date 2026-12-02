@@ -274,10 +274,17 @@ export class FacebookPublisher {
     const publishPromises = tokens.map(async (token) => {
       const pageId = token.page_id;
       logger.info(`Publishing to Facebook page: ${pageId}`);
-      
+
+      const warnings: string[] = [];
+      // Videos go live one by one. Once one is public, a later failure must not mark
+      // the page failed: a retry would send the whole post again and duplicate them.
+      const published: string[] = [];
+      const results: unknown[] = [];
+      let resultKey: 'video_posts' | 'separate_posts' = 'video_posts';
+      let step = '';
+
       try {
         let result: unknown;
-        const warnings: string[] = [];
 
         if (files.length === 0) {
           if (!text) {
@@ -290,30 +297,31 @@ export class FacebookPublisher {
 
           if (videos.length > 0 && photos.length > 0) {
             logger.warn(`Mixed media detected for page ${pageId}. Facebook doesn’t allow combined video + photo posts. Publishing separately.`);
-
-            const results: unknown[] = [];
+            resultKey = 'separate_posts';
 
             for (const video of videos) {
+              step = video.filename;
               const { videoId, warning } = await this.publishVideo(pageId, token.page_access_token, video, text);
+              published.push(video.filename);
               results.push(videoId);
               if (warning) warnings.push(warning);
             }
 
-            if (photos.length > 0) {
-              const photoIds: string[] = [];
-              for (const photo of photos) {
-                const photoId = await this.uploadMediaToFacebook(pageId, token.page_access_token, photo, false);
-                photoIds.push(photoId);
-              }
-              const photoResult = await this.publishPhotoPost(pageId, token.page_access_token, text, photoIds);
-              results.push(photoResult);
+            step = `the photo post (${photos.map(p => p.filename).join(', ')})`;
+            const photoIds: string[] = [];
+            for (const photo of photos) {
+              const photoId = await this.uploadMediaToFacebook(pageId, token.page_access_token, photo, false);
+              photoIds.push(photoId);
             }
+            const photoResult = await this.publishPhotoPost(pageId, token.page_access_token, text, photoIds);
+            results.push(photoResult);
 
             result = { separate_posts: results };
           } else if (videos.length > 0) {
-            const results: unknown[] = [];
             for (const video of videos) {
+              step = video.filename;
               const { videoId, warning } = await this.publishVideo(pageId, token.page_access_token, video, text);
+              published.push(video.filename);
               results.push(videoId);
               if (warning) warnings.push(warning);
             }
@@ -343,7 +351,28 @@ export class FacebookPublisher {
             message: error.message
           } : error
         });
-        
+
+        if (published.length > 0) {
+          const message = axios.isAxiosError(error)
+            ? error.response?.data?.error?.message || error.message
+            : error instanceof Error ? error.message : 'Unknown error';
+          logger.warn(`Facebook page ${pageId} was published in part, reporting it as published with a warning`, {
+            published,
+            failedStep: step,
+          });
+          warnings.push(
+            `${published.join(', ')} ${published.length === 1 ? 'was' : 'were'} published, but ${step} failed: ${message}. ` +
+              'Post the rest by hand: a retry would publish the videos again.'
+          );
+          successful.push({
+            platform: 'facebook',
+            page_id: token.page_id,
+            result: { [resultKey]: results, partial: true },
+            warning: warnings.join(' '),
+          });
+          return;
+        }
+
         failed.push({
           platform: 'facebook',
           page_id: token.page_id,
