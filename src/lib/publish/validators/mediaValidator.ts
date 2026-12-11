@@ -1,17 +1,19 @@
 import { MediaFile } from '@/types/interfaces';
 import { ProcessedMedia, ReportLogger, CloudinaryMediaInfo } from '../types';
 import { createLogger } from '@/lib/logger';
+import { fetchMedia, isOwnMediaUrl } from '@/lib/media/files';
 
 const logger = createLogger('MediaValidator');
 
 /**
- * Downloads a file from a URL and returns it as a buffer
+ * Reads a media file into a buffer: our own media from disk, older (Cloudinary)
+ * URLs by downloading them.
  */
 async function downloadToBuffer(
   url: string,
   filename: string
 ): Promise<{ buffer: Buffer; contentType: string }> {
-  const response = await fetch(url);
+  const response = await fetchMedia(url);
 
   if (!response.ok) {
     throw new Error(`Failed to download ${filename}: ${response.status} ${response.statusText}`);
@@ -25,8 +27,9 @@ async function downloadToBuffer(
 }
 
 /**
- * Converts Cloudinary media info to MediaFile objects by downloading the files
- * This is needed for Facebook and Twitter which require file buffers
+ * Converts media info to MediaFile objects (file buffers), which Facebook and X
+ * need. Our own media is read from the media store on disk; older Cloudinary URLs
+ * stored in drafts or history are downloaded as before.
  */
 export async function processCloudinaryMedia(
   cloudinaryMedia: CloudinaryMediaInfo[],
@@ -44,22 +47,23 @@ export async function processCloudinaryMedia(
     };
   }
 
-  reportLogger?.add(`Processing ${cloudinaryMedia.length} Cloudinary media files`);
+  reportLogger?.add(`Processing ${cloudinaryMedia.length} media files`);
 
   for (const media of cloudinaryMedia) {
     try {
-      reportLogger?.add(`Downloading ${media.originalFilename} from Cloudinary...`);
+      const isOwn = isOwnMediaUrl(media.publicUrl);
+      reportLogger?.add(`${isOwn ? 'Reading' : 'Downloading'} ${media.originalFilename}...`);
 
       const { buffer, contentType } = await downloadToBuffer(
         media.publicUrl,
         media.originalFilename
       );
 
-      // Determine mimetype from Cloudinary info or downloaded content-type
+      // Our store serves the exact type; for older media derive it from the stored info
       let mimetype = contentType;
-      if (media.resourceType === 'image') {
+      if (!isOwn && media.resourceType === 'image') {
         mimetype = `image/${media.format || 'jpeg'}`;
-      } else if (media.resourceType === 'video') {
+      } else if (!isOwn && media.resourceType === 'video') {
         mimetype = `video/${media.format || 'mp4'}`;
       }
 

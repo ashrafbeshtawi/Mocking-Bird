@@ -2,14 +2,18 @@ import { MediaFile, SuccessfulPublishResult, FailedPublishResult } from '@/types
 import type { ContentSelection } from './contentRules';
 import type { TikTokPostSettings } from '@/lib/tiktok';
 
-/** A custom thumbnail for a video: a JPEG uploaded to Cloudinary. */
+/** A custom thumbnail for a video: an uploaded JPEG. */
 export interface MediaThumbnail {
   publicId: string;
   publicUrl: string;
 }
 
 /**
- * Cloudinary media info sent from the frontend
+ * An uploaded media item, as the frontend sends it and drafts / publish history
+ * store it. New uploads live in our media store (publicUrl
+ * <NEXTAUTH_URL>/media/<id>.<ext>, publicId the id, format the extension); older
+ * entries can still hold res.cloudinary.com URLs, which keep working. The name
+ * (and the `cloudinaryMedia` request field) stays for compatibility with stored data.
  */
 export interface CloudinaryMediaInfo {
   publicId: string;

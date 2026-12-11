@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { fetchMedia, isOwnMediaUrl, ownMediaFromUrl } from '@/lib/media/files';
 import {
   TIKTOK_API_URL,
   TIKTOK_REVOKE_URL,
@@ -13,6 +14,10 @@ import {
 const logger = createLogger('TikTokPublisher');
 
 const CAPTION_MAX = 2200;
+const PHOTO_DESCRIPTION_MAX = 4000;
+export const TIKTOK_MAX_PHOTOS = 35;
+// The image types TikTok photo posts accept.
+const TIKTOK_PHOTO_FORMATS = ['jpg', 'webp'];
 const MB = 1024 * 1024;
 // TikTok takes a video of up to 64 MB in one chunk; larger ones go in chunks of 5–64 MB.
 const SINGLE_CHUNK_MAX = 64 * MB;
@@ -70,6 +75,25 @@ interface TikTokEnvelope<T> {
 export function chunkPlan(size: number): { chunkSize: number; totalChunkCount: number } {
   if (size <= SINGLE_CHUNK_MAX) return { chunkSize: size, totalChunkCount: 1 };
   return { chunkSize: CHUNK_SIZE, totalChunkCount: Math.floor(size / CHUNK_SIZE) };
+}
+
+/**
+ * Throws unless the photos can make a TikTok photo post: TikTok only pulls photos
+ * from a verified domain, so they must be in our media store, as JPEG or WebP.
+ */
+function checkPhotos(photos: CloudinaryMediaInfo[]): void {
+  if (photos.length > TIKTOK_MAX_PHOTOS) {
+    throw new Error(`TikTok photo posts take at most ${TIKTOK_MAX_PHOTOS} photos.`);
+  }
+  for (const photo of photos) {
+    const ref = ownMediaFromUrl(photo.publicUrl);
+    if (!ref) {
+      throw new Error(`TikTok photo posts need images uploaded to MockingBird. Upload ${photo.originalFilename} again.`);
+    }
+    if (!TIKTOK_PHOTO_FORMATS.includes(ref.ext)) {
+      throw new Error(`TikTok photo posts take JPEG or WebP images only, and ${photo.originalFilename} is not one.`);
+    }
+  }
 }
 
 /** Exchanges a refresh token for a new access token (and possibly a new refresh token). */
@@ -148,7 +172,7 @@ export class TikTokPublisher {
 
     for (const token of tokens) {
       try {
-        const publishId = await this.postVideo(token, options);
+        const publishId = await this.post(token, options);
         successful.push({ platform: 'tiktok', account_id: token.open_id, name: token.display_name, post_id: publishId });
         logger.info('Posted to TikTok', { open_id: token.open_id, publish_id: publishId });
       } catch (error) {
@@ -182,12 +206,17 @@ export class TikTokPublisher {
     };
   }
 
-  private async postVideo(token: TikTokAccountToken, { text, settings, cloudinaryMedia = [] }: TikTokPublishOptions): Promise<string> {
+  /** Posts one video, or 1–35 photos, and returns TikTok's publish_id. */
+  private async post(token: TikTokAccountToken, { text, settings, cloudinaryMedia = [] }: TikTokPublishOptions): Promise<string> {
     const settingsError = tiktokSettingsError(settings);
     if (settingsError) throw new Error(settingsError);
     const videos = cloudinaryMedia.filter((m) => m.resourceType === 'video');
-    if (videos.length !== 1 || cloudinaryMedia.length !== 1) {
-      throw new Error('TikTok posts take exactly one video.');
+    const photos = cloudinaryMedia.filter((m) => m.resourceType === 'image');
+    const isPhotoPost = videos.length === 0 && photos.length > 0;
+    if (isPhotoPost) {
+      checkPhotos(photos);
+    } else if (videos.length !== 1 || cloudinaryMedia.length !== 1) {
+      throw new Error('TikTok posts take exactly one video, or up to 35 photos.');
     }
 
     // TikTok requires the latest creator info before every post; it also reports posting limits.
@@ -197,9 +226,35 @@ export class TikTokPublisher {
     }
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(videos[0].publicUrl);
-    if (!download.ok) throw new Error(`Could not download video ${videos[0].publicUrl} (HTTP ${download.status})`);
+    if (isPhotoPost) return this.postPhotos(accessToken, creator, text, settings, photos);
+
+    const video = videos[0];
+    const postInfo = {
+      title: [...text].slice(0, CAPTION_MAX).join(''),
+      privacy_level: settings.privacyLevel,
+      disable_comment: creator.isCommentDisabled || !settings.allowComment,
+      disable_duet: creator.isDuetDisabled || !settings.allowDuet,
+      disable_stitch: creator.isStitchDisabled || !settings.allowStitch,
+      brand_organic_toggle: settings.isYourBrand,
+      brand_content_toggle: settings.isBrandedContent,
+    };
+
+    // Our own media is on a domain verified with TikTok, so TikTok pulls it itself.
+    if (isOwnMediaUrl(video.publicUrl)) {
+      const { publish_id } = await this.call<{ publish_id: string }>(
+        accessToken,
+        '/v2/post/publish/video/init/',
+        { post_info: postInfo, source_info: { source: 'PULL_FROM_URL', video_url: video.publicUrl } },
+        'start the upload'
+      );
+      return publish_id;
+    }
+
+    // Older Cloudinary URLs (drafts, history retries) cannot be verified with TikTok,
+    // so the video goes through our server.
+    // ponytail: buffers the whole video in memory; only for old Cloudinary media, which ages out.
+    const download = await fetchMedia(video.publicUrl);
+    if (!download.ok) throw new Error(`Could not download video ${video.publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/mp4';
     const bytes = new Uint8Array(await download.arrayBuffer());
     const { chunkSize, totalChunkCount } = chunkPlan(bytes.byteLength);
@@ -208,15 +263,7 @@ export class TikTokPublisher {
       accessToken,
       '/v2/post/publish/video/init/',
       {
-        post_info: {
-          title: [...text].slice(0, CAPTION_MAX).join(''),
-          privacy_level: settings.privacyLevel,
-          disable_comment: creator.isCommentDisabled || !settings.allowComment,
-          disable_duet: creator.isDuetDisabled || !settings.allowDuet,
-          disable_stitch: creator.isStitchDisabled || !settings.allowStitch,
-          brand_organic_toggle: settings.isYourBrand,
-          brand_content_toggle: settings.isBrandedContent,
-        },
+        post_info: postInfo,
         source_info: { source: 'FILE_UPLOAD', video_size: bytes.byteLength, chunk_size: chunkSize, total_chunk_count: totalChunkCount },
       },
       'start the upload'
@@ -235,6 +282,38 @@ export class TikTokPublisher {
       });
       if (!upload.ok) throw new Error(`TikTok could not upload the video (HTTP ${upload.status})`);
     }
+    return publish_id;
+  }
+
+  /** A photo post: TikTok pulls the images from our media URLs (photos only support PULL_FROM_URL). */
+  private async postPhotos(
+    accessToken: string,
+    creator: TikTokCreatorInfo,
+    text: string,
+    settings: TikTokPostSettings,
+    photos: CloudinaryMediaInfo[]
+  ): Promise<string> {
+    const { publish_id } = await this.call<{ publish_id: string }>(
+      accessToken,
+      '/v2/post/publish/content/init/',
+      {
+        post_info: {
+          description: [...text].slice(0, PHOTO_DESCRIPTION_MAX).join(''),
+          privacy_level: settings.privacyLevel,
+          disable_comment: creator.isCommentDisabled || !settings.allowComment,
+          brand_organic_toggle: settings.isYourBrand,
+          brand_content_toggle: settings.isBrandedContent,
+        },
+        source_info: {
+          source: 'PULL_FROM_URL',
+          photo_cover_index: 0,
+          photo_images: photos.map((photo) => photo.publicUrl),
+        },
+        post_mode: 'DIRECT_POST',
+        media_type: 'PHOTO',
+      },
+      'start the photo post'
+    );
     return publish_id;
   }
 

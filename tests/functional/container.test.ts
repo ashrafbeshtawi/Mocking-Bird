@@ -20,13 +20,6 @@ describe('container', () => {
     expect((await fetchPage('/api/mcp', { method: 'POST' })).status).toBe(401);
   });
 
-  it('serves the runtime Cloudinary config to signed-in users only', async () => {
-    expect((await fetchPage('/api/cloudinary/config')).status).toBe(307);
-
-    const response = await authedFetch(1, '/api/cloudinary/config');
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({ cloudName: 'testcloud', uploadPreset: 'testpreset' });
-  });
 });
 
 describe('migrations', () => {

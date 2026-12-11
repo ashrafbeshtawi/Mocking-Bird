@@ -1,7 +1,7 @@
 import { createMcpHandler, withMcpAuth } from 'mcp-handler';
 import { z } from 'zod';
 import { createLogger } from '@/lib/logger';
-import { ingestRemoteDraftMedia, type RemoteMediaItem } from '@/lib/services/cloudinaryService';
+import { ingestRemoteDraftMedia, type RemoteMediaItem } from '@/lib/media/ingest';
 import { findMcpToken } from '@/lib/mcpTokens';
 import { listPublishHistory } from '@/lib/publishHistory';
 import { listConnectedAccounts } from '@/lib/connectedAccounts';
@@ -33,7 +33,7 @@ const mediaItems = z
         thumbnail_url: z
           .string()
           .optional()
-          .describe('Videos only: URL of a custom thumbnail image, stored as a JPEG up to 2 MB'),
+          .describe('Videos only: URL of a custom thumbnail image; must be a JPEG of at most 2 MB'),
       }),
     ])
   )
@@ -52,7 +52,7 @@ const youtubeTitle = z
   .describe('Title for the YouTube upload (max 100 characters, no < or >). Empty uses the video file name.');
 const tiktokSettings = z
   .object({
-    privacyLevel: z.enum(TIKTOK_PRIVACY_LEVELS).describe('Who can view the TikTok video'),
+    privacyLevel: z.enum(TIKTOK_PRIVACY_LEVELS).describe('Who can view the TikTok post'),
     allowComment: z.boolean(),
     allowDuet: z.boolean(),
     allowStitch: z.boolean(),
@@ -64,9 +64,9 @@ const tiktokSettings = z
   );
 
 // External URLs can expire, so drafts must not reference them directly.
-// Ingest them into Cloudinary (same store the UI uploads to) at write time.
-const toMedia = async (items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
-  items && items.length > 0 ? ingestRemoteDraftMedia(items) : null;
+// Download them into our media store (same store the UI uploads to) at write time.
+const toMedia = async (userId: number, items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
+  items && items.length > 0 ? ingestRemoteDraftMedia(userId, items) : null;
 
 const json = (data: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
@@ -227,7 +227,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = await toMedia(media);
+          storedMedia = await toMedia(auth.userId, media);
         } catch (error) {
           return fail((error as Error).message);
         }
@@ -275,7 +275,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = media !== undefined ? await toMedia(media) : existing.media;
+          storedMedia = media !== undefined ? await toMedia(auth.userId, media) : existing.media;
         } catch (error) {
           return fail((error as Error).message);
         }
