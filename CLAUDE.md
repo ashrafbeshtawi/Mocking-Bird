@@ -25,7 +25,7 @@ npx jest tests/path.test.ts  # Run a single test
 - **UI:** Material-UI 7 + Tailwind CSS v4
 - **Database:** PostgreSQL via `pg` driver (no ORM)
 - **Auth:** NextAuth v5 beta (JWT strategy, Google/GitHub/Discord OAuth)
-- **Media:** Cloudinary for upload/processing
+- **Media:** own media store (`src/lib/media/`): uploads stream to `MEDIA_DIR` via `/api/media/upload`, served publicly at `/media/<id>.<ext>` with Range support, cleaned up periodically; older drafts/history may still hold Cloudinary URLs, which keep working
 - **Testing:** Jest + ts-jest + React Testing Library
 - **Path alias:** `@/*` maps to `./src/*`
 
@@ -61,4 +61,4 @@ npx jest tests/path.test.ts  # Run a single test
 
 - **Commit messages:** Conventional commits format (`feat:`, `fix:`, `refactor:`, `perf:`, `docs:`)
 - **Logging:** Use `createLogger` from `@/lib/logger` (not `console.*`)
-- **Environment:** Copy `.example.env` to `.env` for required variables (database, OAuth, API keys, Cloudinary)
+- **Environment:** Copy `.example.env` to `.env` for required variables (database, OAuth, API keys, media store)

@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { fetchMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
 const logger = createLogger('LinkedInPublisher');
@@ -144,7 +145,7 @@ export class LinkedInPublisher {
     if (!init.ok) throw await this.apiError(init, 'initialize image upload');
     const { value } = (await init.json()) as { value: { uploadUrl: string; image: string } };
 
-    const image = await fetch(imageUrl);
+    const image = await fetchMedia(imageUrl);
     if (!image.ok) throw new Error(`Could not download image ${imageUrl} (HTTP ${image.status})`);
 
     const upload = await fetch(value.uploadUrl, {
@@ -167,8 +168,8 @@ export class LinkedInPublisher {
     videoUrl: string,
     thumbnailUrl?: string
   ): Promise<{ urn: string; warning?: string }> {
-    // ponytail: buffers the whole video in memory; stream ranges from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(videoUrl);
+    // ponytail: buffers the whole video in memory; read the parts from disk by range if large videos exhaust RAM.
+    const download = await fetchMedia(videoUrl);
     if (!download.ok) throw new Error(`Could not download video ${videoUrl} (HTTP ${download.status})`);
     const bytes = new Uint8Array(await download.arrayBuffer());
 
@@ -235,7 +236,7 @@ export class LinkedInPublisher {
 
   private async uploadThumbnail(uploadUrl: string | undefined, thumbnailUrl: string): Promise<void> {
     if (!uploadUrl) throw new ThumbnailError('LinkedIn did not return a thumbnail upload URL.', false);
-    const image = await fetch(thumbnailUrl);
+    const image = await fetchMedia(thumbnailUrl);
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }

@@ -97,8 +97,19 @@ The container runs pending SQL migrations from `migrations/` on startup (tracked
 
 ```bash
 docker build -t mockingbird .
-docker run --rm -p 3000:3000 --env-file .env mockingbird
+docker run --rm -p 3000:3000 --env-file .env -v mockingbird-media:/data/media mockingbird
 ```
+
+### Media storage
+
+Uploaded images and videos are stored by the app itself, not by an external service:
+
+- The browser streams each file to `POST /api/media/upload` (signed in; type, content and size checked on the server, `MEDIA_MAX_IMAGE_MB` / `MEDIA_MAX_VIDEO_MB`). It is saved in `MEDIA_DIR` (`/data/media` in the image; mount a volume there) under a random 22-character id.
+- `GET /media/<id>.<ext>` serves it without a session, with HTTP Range support, so the platforms can fetch it from `NEXTAUTH_URL`. TikTok pulls videos and photo posts from there (`PULL_FROM_URL`); the URL prefix `<NEXTAUTH_URL>/media/` must be verified in the TikTok developer portal.
+- Facebook, X, LinkedIn and YouTube read the file from disk instead of downloading it. MCP drafts with media URLs are downloaded into the same store.
+- Every 6 hours the app deletes files older than `MEDIA_RETENTION_DAYS` (default 7) that no draft and no retryable publish history entry uses. Deleting an account deletes the user's files.
+- One volume means one app instance. The volume is not backed up: files are short-lived by design.
+- Drafts and history from before the media store can still hold `res.cloudinary.com` URLs; they keep working until they age out. `CLOUDINARY_URL` is optional and only used to delete those files when an account is deleted.
 
 ## 🧪 Tests
 

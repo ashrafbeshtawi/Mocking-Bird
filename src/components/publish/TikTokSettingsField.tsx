@@ -36,6 +36,8 @@ interface TikTokSettingsFieldProps {
   accountIds: string[];
   /** The video being posted, to check its length against the accounts' limits. */
   videoUrl?: string;
+  /** A photo post: Duet and Stitch do not apply. */
+  isPhotoPost?: boolean;
   value: TikTokPostSettings;
   onChange: (value: TikTokPostSettings) => void;
   /** Called with whether the post can go to TikTok as configured. */
@@ -69,7 +71,8 @@ type CreatorState = { creator: TikTokCreatorInfo } | { error: string };
  * the target accounts, a visibility with no preset, interaction toggles that
  * start off, the commercial content disclosure and the consent notice.
  */
-export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onReadyChange, suggestion }: TikTokSettingsFieldProps) {
+export function TikTokSettingsField({ accountIds, videoUrl, isPhotoPost = false, value, onChange, onReadyChange, suggestion }: TikTokSettingsFieldProps) {
+  const noun = isPhotoPost ? 'post' : 'video';
   const [creators, setCreators] = useState<Record<string, CreatorState>>({});
   const [isCommercial, setIsCommercial] = useState(value.isYourBrand || value.isBrandedContent);
   const [videoDurationSec, setVideoDurationSec] = useState<number | null>(null);
@@ -106,7 +109,7 @@ export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onR
   const isDuetDisabled = infos.some((c) => c.isDuetDisabled);
   const isStitchDisabled = infos.some((c) => c.isStitchDisabled);
   const maxDurationSec = infos.length > 0 ? Math.min(...infos.map((c) => c.maxVideoDurationSec)) : null;
-  const isTooLong = videoDurationSec !== null && maxDurationSec !== null && videoDurationSec > maxDurationSec;
+  const isTooLong = !isPhotoPost && videoDurationSec !== null && maxDurationSec !== null && videoDurationSec > maxDurationSec;
 
   const settingsError = tiktokSettingsError(value);
   const isCommercialIncomplete = isCommercial && !value.isYourBrand && !value.isBrandedContent;
@@ -162,10 +165,10 @@ export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onR
       )}
 
       <FormControl size="small" fullWidth required error={!value.privacyLevel}>
-        <InputLabel id="tiktok-privacy-label">Who can view this video</InputLabel>
+        <InputLabel id="tiktok-privacy-label">Who can view this {noun}</InputLabel>
         <Select
           labelId="tiktok-privacy-label"
-          label="Who can view this video"
+          label={`Who can view this ${noun}`}
           value={privacyOptions.includes(value.privacyLevel as TikTokPrivacyLevel) ? value.privacyLevel : ''}
           onChange={(e) => {
             const level = e.target.value as TikTokPrivacyLevel;
@@ -196,16 +199,20 @@ export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onR
           control={<Checkbox checked={value.allowComment && !isCommentDisabled} disabled={isCommentDisabled} onChange={(e) => update({ allowComment: e.target.checked })} />}
           label="Allow comments"
         />
-        <FormControlLabel
-          control={<Checkbox checked={value.allowDuet && !isDuetDisabled} disabled={isDuetDisabled} onChange={(e) => update({ allowDuet: e.target.checked })} />}
-          label="Allow Duet"
-        />
-        <FormControlLabel
-          control={<Checkbox checked={value.allowStitch && !isStitchDisabled} disabled={isStitchDisabled} onChange={(e) => update({ allowStitch: e.target.checked })} />}
-          label="Allow Stitch"
-        />
+        {!isPhotoPost && (
+          <>
+            <FormControlLabel
+              control={<Checkbox checked={value.allowDuet && !isDuetDisabled} disabled={isDuetDisabled} onChange={(e) => update({ allowDuet: e.target.checked })} />}
+              label="Allow Duet"
+            />
+            <FormControlLabel
+              control={<Checkbox checked={value.allowStitch && !isStitchDisabled} disabled={isStitchDisabled} onChange={(e) => update({ allowStitch: e.target.checked })} />}
+              label="Allow Stitch"
+            />
+          </>
+        )}
       </FormGroup>
-      {(isCommentDisabled || isDuetDisabled || isStitchDisabled) && (
+      {(isCommentDisabled || (!isPhotoPost && (isDuetDisabled || isStitchDisabled))) && (
         <Typography variant="caption" color="text.secondary">
           Greyed-out interactions are turned off in the account&apos;s TikTok privacy settings.
         </Typography>
@@ -237,8 +244,8 @@ export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onR
           </FormGroup>
           <Typography variant="caption" color={isCommercialIncomplete ? 'error' : 'text.secondary'}>
             {isCommercialIncomplete
-              ? 'Choose whether the video promotes your brand, a third party, or both.'
-              : `Your video will be labeled as "${value.isBrandedContent ? 'Paid partnership' : 'Promotional content'}".`}
+              ? `Choose whether the ${noun} promotes your brand, a third party, or both.`
+              : `Your ${noun} will be labeled as "${value.isBrandedContent ? 'Paid partnership' : 'Promotional content'}".`}
           </Typography>
         </Box>
       )}
@@ -258,10 +265,10 @@ export function TikTokSettingsField({ accountIds, videoUrl, value, onChange, onR
           </>
         )}
         <Link href={TIKTOK_MUSIC_USAGE_URL} target="_blank" rel="noopener noreferrer">Music Usage Confirmation</Link>.
-        After posting, TikTok may take a few minutes to process the video before it appears on the profile.
+        After posting, TikTok may take a few minutes to process the {noun} before it appears on the profile.
       </Typography>
 
-      {videoUrl && (
+      {videoUrl && !isPhotoPost && (
         <video
           src={videoUrl}
           preload="metadata"
