@@ -43,10 +43,12 @@ const quotaMessage = (quota: number) =>
 // Records the file only while the user's total, this file included, stays within
 // the quota: uploads running in parallel each passed the check before streaming,
 // so the last one to finish is refused here instead of going over.
+// The casts are necessary: $2 and $5 occur in the select list and in the WHERE
+// clause, and without a type Postgres deduces a different one at each place.
 const INSERT_WITHIN_QUOTA_SQL = `
   INSERT INTO media (id, user_id, ext, mime, size)
-  SELECT $1, $2, $3, $4, $5
-  WHERE (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = $2) + $5 <= $6`;
+  SELECT $1::text, $2::integer, $3::text, $4::text, $5::bigint
+  WHERE (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = $2::integer) + $5::bigint <= $6::bigint`;
 
 /**
  * Stores an upload: writes the stream to MEDIA_DIR under a new random id, then
