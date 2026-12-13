@@ -6,6 +6,7 @@ import {
   mediaTypeForExt,
   mediaTypeForMime,
   MediaError,
+  maxUserBytes,
   newMediaId,
   writeMediaFile,
   type MediaFileRef,
@@ -13,6 +14,8 @@ import {
 } from './files';
 
 const logger = createLogger('MediaStore');
+
+const MB = 1024 * 1024;
 
 /** One stored upload, as recorded in the `media` table. */
 export interface StoredMedia {
@@ -24,32 +27,72 @@ export interface StoredMedia {
   publicUrl: string;
 }
 
+/** Bytes the user has stored right now. */
+export async function userMediaBytes(userId: number): Promise<number> {
+  const { rows } = await pool.query<{ total: string }>(
+    'SELECT COALESCE(SUM(size), 0) AS total FROM media WHERE user_id = $1',
+    [userId]
+  );
+  return Number(rows[0]?.total ?? 0);
+}
+
+const quotaMessage = (quota: number) =>
+  `This file would take your media storage over its ${Math.round(quota / MB)} MB limit. ` +
+  'Uploads no draft uses are removed after a few days; delete drafts you no longer need or try again later.';
+
+// Records the file only while the user's total, this file included, stays within
+// the quota: uploads running in parallel each passed the check before streaming,
+// so the last one to finish is refused here instead of going over.
+const INSERT_WITHIN_QUOTA_SQL = `
+  INSERT INTO media (id, user_id, ext, mime, size)
+  SELECT $1, $2, $3, $4, $5
+  WHERE (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = $2) + $5 <= $6`;
+
 /**
  * Stores an upload: writes the stream to MEDIA_DIR under a new random id, then
  * records it with its owner so account deletion and cleanup can find it.
- * Throws a MediaError (with an HTTP status) for anything we do not accept.
+ * Refuses with 413 what would take the user over MEDIA_MAX_USER_MB, before
+ * streaming when `declaredSize` already tells, otherwise as soon as the stream
+ * passes what is left. Throws a MediaError (with an HTTP status) for anything we
+ * do not accept.
  */
 export async function saveMedia(
   userId: number,
   body: ReadableStream<Uint8Array>,
-  { mime, maxBytes, requestUrl }: { mime: string; maxBytes: number; requestUrl?: string }
+  {
+    mime,
+    maxBytes,
+    requestUrl,
+    declaredSize,
+  }: { mime: string; maxBytes: number; requestUrl?: string; declaredSize?: number }
 ): Promise<StoredMedia> {
   const type = mediaTypeForMime(mime);
   if (!type) throw new MediaError(`Unsupported file type: ${mime || 'unknown'}.`, 415);
 
+  const quota = maxUserBytes();
+  const left = quota - (await userMediaBytes(userId));
+  if (left <= 0 || (declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > left)) {
+    await body.cancel().catch(() => {});
+    throw new MediaError(quotaMessage(quota), 413);
+  }
+
   const ref = { id: newMediaId(), ext: type.ext };
-  const size = await writeMediaFile(ref, body, { mime: type.mime, maxBytes });
+  const size = await writeMediaFile(ref, body, {
+    mime: type.mime,
+    maxBytes: Math.min(maxBytes, left),
+    tooLargeMessage: left < maxBytes ? quotaMessage(quota) : undefined,
+  });
+  let recorded: boolean;
   try {
-    await pool.query('INSERT INTO media (id, user_id, ext, mime, size) VALUES ($1, $2, $3, $4, $5)', [
-      ref.id,
-      userId,
-      ref.ext,
-      type.mime,
-      size,
-    ]);
+    const result = await pool.query(INSERT_WITHIN_QUOTA_SQL, [ref.id, userId, ref.ext, type.mime, size, quota]);
+    recorded = result.rowCount === 1;
   } catch (error) {
     await deleteMediaFiles([ref]).catch(() => {});
     throw error;
+  }
+  if (!recorded) {
+    await deleteMediaFiles([ref]).catch(() => {});
+    throw new MediaError(quotaMessage(quota), 413);
   }
   logger.info('Stored media', { id: ref.id, userId, mime: type.mime, size });
   return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: mediaPublicUrl(ref, requestUrl) };

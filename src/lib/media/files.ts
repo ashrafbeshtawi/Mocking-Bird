@@ -56,6 +56,15 @@ export function maxBytesFor(resourceType: MediaResourceType): number {
     : envMegabytes('MEDIA_MAX_IMAGE_MB', 25) * MB;
 }
 
+/**
+ * Most a single user may have stored at once (MEDIA_MAX_USER_MB, default 2048).
+ * Anyone can sign in, and the files sit on the same disk as Postgres and the
+ * other services, so one account must not be able to fill it.
+ */
+export function maxUserBytes(): number {
+  return envMegabytes('MEDIA_MAX_USER_MB', 2048) * MB;
+}
+
 /** Custom video thumbnails: JPEG, at most YouTube's 2 MB. */
 export const THUMBNAIL_MIME = 'image/jpeg';
 export const THUMBNAIL_MAX_BYTES = 2 * MB;
@@ -236,12 +245,13 @@ const SIGNATURE_BYTES = 12;
  * Writes a stream to `<id>.<ext>` in MEDIA_DIR: first to a temporary `.part` file,
  * renamed once complete, so a half-written upload is never served. Aborts with a
  * 413 MediaError as soon as the stream passes `maxBytes`, and with a 415 when the
- * content does not match `mime`. Returns the size in bytes.
+ * content does not match `mime`. Returns the size in bytes. `tooLargeMessage`
+ * replaces the 413 message when the limit is not the per-file one.
  */
 export async function writeMediaFile(
   ref: MediaFileRef,
   body: ReadableStream<Uint8Array>,
-  { mime, maxBytes }: { mime: string; maxBytes: number }
+  { mime, maxBytes, tooLargeMessage }: { mime: string; maxBytes: number; tooLargeMessage?: string }
 ): Promise<number> {
   const finalPath = mediaFilePath(ref);
   const partPath = `${finalPath}.part`;
@@ -266,7 +276,7 @@ export async function writeMediaFile(
       if (done) break;
       size += value.byteLength;
       if (size > maxBytes) {
-        throw new MediaError(`The file is larger than ${Math.round(maxBytes / MB)} MB.`, 413);
+        throw new MediaError(tooLargeMessage ?? `The file is larger than ${Math.round(maxBytes / MB)} MB.`, 413);
       }
       if (head.length < SIGNATURE_BYTES) {
         const merged = new Uint8Array(head.length + value.byteLength);

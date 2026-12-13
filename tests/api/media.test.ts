@@ -75,7 +75,73 @@ describe('POST /api/media/upload', () => {
       'jpg',
       'image/jpeg',
       JPEG.length,
+      2048 * 1024 * 1024,
     ]);
+  });
+
+  describe('per-user storage quota (MEDIA_MAX_USER_MB)', () => {
+    const MB = 1024 * 1024;
+    const storedTotal = (bytes: number) =>
+      mockQuery.mockImplementation(async (sql: string) =>
+        sql.includes('SUM(size)') && !sql.includes('INSERT') ? { rows: [{ total: String(bytes) }] } : { rows: [], rowCount: 1 }
+      );
+
+    it('checks the stored total of the uploading user', async () => {
+      await upload(JPEG, { 'content-type': 'image/jpeg' });
+
+      expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('SUM(size)'), [42]);
+    });
+
+    it('answers 413 without storing anything when the user is at the limit', async () => {
+      process.env.MEDIA_MAX_USER_MB = '1';
+      storedTotal(MB);
+
+      const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
+
+      expect(response.status).toBe(413);
+      expect((await response.json()).error).toMatch(/1 MB limit/);
+      expect(await readdir(dir)).toEqual([]);
+      expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
+    });
+
+    it('answers 413 before streaming when the declared size does not fit', async () => {
+      process.env.MEDIA_MAX_USER_MB = '1';
+      storedTotal(MB - 5);
+
+      const response = await upload(JPEG, { 'content-type': 'image/jpeg', 'content-length': String(JPEG.length) });
+
+      expect(response.status).toBe(413);
+      expect(await readdir(dir)).toEqual([]);
+    });
+
+    it('stops the stream as soon as it passes what is left', async () => {
+      process.env.MEDIA_MAX_USER_MB = '1';
+      storedTotal(MB - 5);
+
+      const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
+
+      expect(response.status).toBe(413);
+      expect((await response.json()).error).toMatch(/limit/);
+      expect(await readdir(dir)).toEqual([]);
+    });
+
+    it('removes the file again when a parallel upload used up the quota meanwhile', async () => {
+      mockQuery.mockImplementation(async (sql: string) =>
+        sql.includes('INSERT') ? { rows: [], rowCount: 0 } : { rows: [{ total: '0' }] }
+      );
+
+      const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
+
+      expect(response.status).toBe(413);
+      expect(await readdir(dir)).toEqual([]);
+    });
+
+    it('still takes a file that fits in what is left', async () => {
+      process.env.MEDIA_MAX_USER_MB = '1';
+      storedTotal(MB - JPEG.length);
+
+      expect((await upload(JPEG, { 'content-type': 'image/jpeg' })).status).toBe(201);
+    });
   });
 
   it.each([
@@ -87,7 +153,7 @@ describe('POST /api/media/upload', () => {
 
     expect(response.status).toBe(status);
     expect(await readdir(dir)).toEqual([]);
-    expect(mockQuery).not.toHaveBeenCalled();
+    expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
   });
 
   it('refuses files over the size limit while streaming', async () => {

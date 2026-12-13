@@ -133,7 +133,11 @@ async function downloadIntoStore(
     await reader.cancel();
     throw new MediaError(`the file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB`, 413);
   }
-  return saveMedia(userId, prepend(head, reader), { mime: type.mime, maxBytes });
+  return saveMedia(userId, prepend(head, reader), {
+    mime: type.mime,
+    maxBytes,
+    declaredSize: Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : undefined,
+  });
 }
 
 /**

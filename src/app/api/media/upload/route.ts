@@ -53,7 +53,12 @@ export async function POST(req: Request) {
   }
 
   try {
-    const media = await saveMedia(Number(userId), req.body, { mime: type.mime, maxBytes, requestUrl: req.url });
+    const media = await saveMedia(Number(userId), req.body, {
+      mime: type.mime,
+      maxBytes,
+      requestUrl: req.url,
+      declaredSize: Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : undefined,
+    });
     return NextResponse.json(
       {
         publicId: media.id,
