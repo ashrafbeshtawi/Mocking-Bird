@@ -152,7 +152,12 @@ async function storeUrl(userId: number, url: string, options: { thumbnail?: bool
     if (options.thumbnail && existing.mime !== THUMBNAIL_MIME) throw new Error('thumbnails must be JPEG images');
     if (existing.userId === userId) return existing;
     // Another user's file goes when they delete their account, so this user gets a copy
-    return saveMedia(userId, mediaReadStream(own), { mime: existing.mime, maxBytes: Number.MAX_SAFE_INTEGER });
+    // (its known size, so the copy reserves only that much of the user's quota)
+    return saveMedia(userId, mediaReadStream(own), {
+      mime: existing.mime,
+      maxBytes: Number.MAX_SAFE_INTEGER,
+      declaredSize: existing.size,
+    });
   }
   return downloadIntoStore(userId, url, options);
 }

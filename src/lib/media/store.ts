@@ -40,9 +40,63 @@ const quotaMessage = (quota: number) =>
   `This file would take your media storage over its ${Math.round(quota / MB)} MB limit. ` +
   'Uploads no draft uses are removed after a few days; delete drafts you no longer need or try again later.';
 
-// Records the file only while the user's total, this file included, stays within
-// the quota: uploads running in parallel each passed the check before streaming,
-// so the last one to finish is refused here instead of going over.
+// Uploads that are still streaming or not yet recorded hold a reservation: the
+// most bytes each may still write. Without it, uploads started together would
+// all see the same stored total and each stream up to its per-file limit onto
+// the shared disk before any of them is recorded. Kept in memory: the files
+// live on this server's local MEDIA_DIR, so there is one app process per store.
+// On globalThis so every route bundle shares the same counters.
+const reservations = globalThis as typeof globalThis & {
+  mediaInFlightBytes?: Map<number, number>;
+  mediaUserLocks?: Map<number, Promise<unknown>>;
+};
+const inFlightBytes = (reservations.mediaInFlightBytes ??= new Map());
+const userLocks = (reservations.mediaUserLocks ??= new Map());
+
+/** Runs `fn` for one user at a time, so reading the totals and reserving is one step. */
+async function withUserLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+  const previous = userLocks.get(userId) ?? Promise.resolve();
+  const run = previous.catch(() => {}).then(fn);
+  const tail = run.catch(() => {});
+  userLocks.set(userId, tail);
+  try {
+    return await run;
+  } finally {
+    if (userLocks.get(userId) === tail) userLocks.delete(userId);
+  }
+}
+
+function release(userId: number, bytes: number) {
+  const left = (inFlightBytes.get(userId) ?? 0) - bytes;
+  if (left > 0) inFlightBytes.set(userId, left);
+  else inFlightBytes.delete(userId);
+}
+
+/** Bytes reserved right now by the user's unfinished uploads (for tests and logs). */
+export function userInFlightBytes(userId: number): number {
+  return inFlightBytes.get(userId) ?? 0;
+}
+
+/**
+ * Reserves room for one upload: its declared size when it has one, otherwise as
+ * much as it may take (its per-file limit, at most what is left). Returns the
+ * reserved bytes, or 0 when the upload does not fit next to what is stored and
+ * what the user's other uploads have reserved.
+ */
+async function reserve(userId: number, quota: number, maxBytes: number, declaredSize?: number): Promise<number> {
+  return withUserLock(userId, async () => {
+    const left = quota - (await userMediaBytes(userId)) - userInFlightBytes(userId);
+    const wanted = declaredSize !== undefined ? Math.min(declaredSize, maxBytes) : Math.min(maxBytes, left);
+    if (left <= 0 || wanted > left) return 0;
+    inFlightBytes.set(userId, userInFlightBytes(userId) + wanted);
+    return wanted;
+  });
+}
+
+// Records the file only while the user's stored total, this file included,
+// stays within the quota. The reservation above is what keeps parallel uploads
+// apart; this is a last guard against the stored total having grown some other
+// way meanwhile.
 // The casts are necessary: $2 and $5 occur in the select list and in the WHERE
 // clause, and without a type Postgres deduces a different one at each place.
 const INSERT_WITHIN_QUOTA_SQL = `
@@ -53,10 +107,11 @@ const INSERT_WITHIN_QUOTA_SQL = `
 /**
  * Stores an upload: writes the stream to MEDIA_DIR under a new random id, then
  * records it with its owner so account deletion and cleanup can find it.
- * Refuses with 413 what would take the user over MEDIA_MAX_USER_MB, before
- * streaming when `declaredSize` already tells, otherwise as soon as the stream
- * passes what is left. Throws a MediaError (with an HTTP status) for anything we
- * do not accept.
+ * Refuses with 413 what would take the user over MEDIA_MAX_USER_MB, counting the
+ * bytes reserved by the user's other unfinished uploads: before streaming when
+ * `declaredSize` already tells (or nothing is left), otherwise as soon as the
+ * stream passes what it reserved. Throws a MediaError (with an HTTP status) for
+ * anything we do not accept.
  */
 export async function saveMedia(
   userId: number,
@@ -72,32 +127,43 @@ export async function saveMedia(
   if (!type) throw new MediaError(`Unsupported file type: ${mime || 'unknown'}.`, 415);
 
   const quota = maxUserBytes();
-  const left = quota - (await userMediaBytes(userId));
-  if (left <= 0 || (declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > left)) {
+  const declared = declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : undefined;
+  const reserved = await reserve(userId, quota, maxBytes, declared);
+  if (reserved === 0) {
     await body.cancel().catch(() => {});
     throw new MediaError(quotaMessage(quota), 413);
   }
 
-  const ref = { id: newMediaId(), ext: type.ext };
-  const size = await writeMediaFile(ref, body, {
-    mime: type.mime,
-    maxBytes: Math.min(maxBytes, left),
-    tooLargeMessage: left < maxBytes ? quotaMessage(quota) : undefined,
-  });
-  let recorded: boolean;
   try {
-    const result = await pool.query(INSERT_WITHIN_QUOTA_SQL, [ref.id, userId, ref.ext, type.mime, size, quota]);
-    recorded = result.rowCount === 1;
-  } catch (error) {
-    await deleteMediaFiles([ref]).catch(() => {});
-    throw error;
+    const ref = { id: newMediaId(), ext: type.ext };
+    // The stream may not write more than was reserved for it.
+    const size = await writeMediaFile(ref, body, {
+      mime: type.mime,
+      maxBytes: reserved,
+      tooLargeMessage:
+        reserved >= maxBytes
+          ? undefined
+          : declared !== undefined
+            ? 'The file is larger than the size it was sent with.'
+            : quotaMessage(quota),
+    });
+    let recorded: boolean;
+    try {
+      const result = await pool.query(INSERT_WITHIN_QUOTA_SQL, [ref.id, userId, ref.ext, type.mime, size, quota]);
+      recorded = result.rowCount === 1;
+    } catch (error) {
+      await deleteMediaFiles([ref]).catch(() => {});
+      throw error;
+    }
+    if (!recorded) {
+      await deleteMediaFiles([ref]).catch(() => {});
+      throw new MediaError(quotaMessage(quota), 413);
+    }
+    logger.info('Stored media', { id: ref.id, userId, mime: type.mime, size });
+    return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: mediaPublicUrl(ref, requestUrl) };
+  } finally {
+    release(userId, reserved);
   }
-  if (!recorded) {
-    await deleteMediaFiles([ref]).catch(() => {});
-    throw new MediaError(quotaMessage(quota), 413);
-  }
-  logger.info('Stored media', { id: ref.id, userId, mime: type.mime, size });
-  return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: mediaPublicUrl(ref, requestUrl) };
 }
 
 /** A stored upload by id, or null when there is none. */

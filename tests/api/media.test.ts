@@ -14,6 +14,7 @@ import { POST } from '@/app/api/media/upload/route';
 import { GET, HEAD } from '@/app/media/[file]/route';
 import { getAuthUserId } from '@/lib/api-auth';
 import pool from '@/lib/db';
+import { userInFlightBytes } from '@/lib/media/store';
 
 const mockGetAuthUserId = getAuthUserId as jest.MockedFunction<typeof getAuthUserId>;
 const mockQuery = pool.query as jest.Mock;
@@ -141,6 +142,72 @@ describe('POST /api/media/upload', () => {
       storedTotal(MB - JPEG.length);
 
       expect((await upload(JPEG, { 'content-type': 'image/jpeg' })).status).toBe(201);
+    });
+
+    // An upload that is still streaming holds what it may still write, so uploads
+    // started at the same time cannot each stream up to the per-file limit.
+    describe('parallel uploads', () => {
+      const until = async (condition: () => boolean) => {
+        for (let i = 0; i < 200 && !condition(); i++) await new Promise((r) => setTimeout(r, 5));
+        expect(condition()).toBe(true);
+      };
+      const openUpload = (headers: Record<string, string>) => {
+        let controller!: ReadableStreamDefaultController<Uint8Array>;
+        const body = new ReadableStream<Uint8Array>({ start: (c) => { controller = c; } });
+        const response = POST(
+          new Request('http://0.0.0.0:3000/api/media/upload', {
+            method: 'POST',
+            body,
+            headers,
+            duplex: 'half',
+          } as RequestInit)
+        );
+        return { response, finish: (bytes: Uint8Array) => { controller.enqueue(bytes); controller.close(); } };
+      };
+
+      it('refuses an upload while another one holds what is left', async () => {
+        process.env.MEDIA_MAX_USER_MB = '1';
+        storedTotal(0);
+
+        const first = openUpload({ 'content-type': 'image/jpeg' });
+        await until(() => userInFlightBytes(42) === MB);
+
+        const second = await upload(JPEG, { 'content-type': 'image/jpeg' });
+        expect(second.status).toBe(413);
+        expect((await second.json()).error).toMatch(/1 MB limit/);
+
+        first.finish(JPEG);
+        expect((await first.response).status).toBe(201);
+        expect(userInFlightBytes(42)).toBe(0);
+        expect((await readdir(dir)).length).toBe(1);
+      });
+
+      it('reserves only the declared size, so uploads that fit together all go through', async () => {
+        process.env.MEDIA_MAX_USER_MB = '1';
+        storedTotal(0);
+        const big = new Uint8Array(600 * 1024);
+        big.set(JPEG);
+
+        const first = openUpload({ 'content-type': 'image/jpeg', 'content-length': String(big.length) });
+        await until(() => userInFlightBytes(42) === big.length);
+
+        // 600 KB + 600 KB does not fit in 1 MB; a small file next to it does.
+        expect((await upload(big, { 'content-type': 'image/jpeg', 'content-length': String(big.length) })).status).toBe(413);
+        expect((await upload(JPEG, { 'content-type': 'image/jpeg', 'content-length': String(JPEG.length) })).status).toBe(201);
+
+        first.finish(big);
+        expect((await first.response).status).toBe(201);
+        expect(userInFlightBytes(42)).toBe(0);
+      });
+
+      it('gives the reservation back when an upload fails', async () => {
+        process.env.MEDIA_MAX_USER_MB = '1';
+        storedTotal(0);
+
+        expect((await upload('<html></html>', { 'content-type': 'image/jpeg' })).status).toBe(415);
+        expect(userInFlightBytes(42)).toBe(0);
+        expect((await upload(JPEG, { 'content-type': 'image/jpeg' })).status).toBe(201);
+      });
     });
   });
 
