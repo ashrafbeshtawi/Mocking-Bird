@@ -4,6 +4,7 @@ import { Pool } from 'pg';
 import FormData from 'form-data';
 import { MediaFile } from '@/types/interfaces';
 import { createLogger } from '@/lib/logger';
+import { readOwnMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
 const logger = createLogger('FacebookPublisher');
@@ -156,9 +157,11 @@ export class FacebookPublisher {
       await retryThumbnail(
         async () => {
           try {
-            const image = await axios.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' });
+            // Our own thumbnails are read from disk; older (Cloudinary) ones are downloaded
+            const image = (await readOwnMedia(thumbnailUrl))?.buffer ??
+              Buffer.from((await axios.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' })).data);
             const formData = new FormData();
-            formData.append('source', Buffer.from(image.data), { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
+            formData.append('source', image, { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
             formData.append('is_preferred', 'true');
             await axios.post(`https://graph.facebook.com/v19.0/${videoId}/thumbnails`, formData, {
               headers: { ...formData.getHeaders(), Authorization: `Bearer ${accessToken}` },

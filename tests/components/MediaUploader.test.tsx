@@ -1,39 +1,74 @@
 /** @jest-environment jsdom */
-jest.mock('@/lib/cloudinary/clientUpload', () => ({
-  getCloudinaryClientConfig: jest.fn(),
-  uploadToCloudinaryClient: jest.fn(),
+jest.mock('@/lib/media/clientUpload', () => ({
+  uploadMedia: jest.fn(),
 }));
 
 import { render, screen, within, waitFor } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
-import { getCloudinaryClientConfig, uploadToCloudinaryClient } from '@/lib/cloudinary/clientUpload';
+import { uploadMedia } from '@/lib/media/clientUpload';
 import { MediaUploader } from '@/components/publish/MediaUploader';
 
-const mockConfig = getCloudinaryClientConfig as jest.Mock;
-const mockUpload = uploadToCloudinaryClient as jest.Mock;
+const mockUpload = uploadMedia as jest.Mock;
 
 describe('MediaUploader', () => {
-  it('shows a generic message without server configuration details when upload is unavailable', async () => {
-    mockConfig.mockResolvedValue({ cloudName: null, uploadPreset: null });
-
-    render(<MediaUploader uploadedMedia={[]} onMediaChange={jest.fn()} />);
-
-    const alert = await screen.findByRole('alert');
-    expect(alert).toHaveTextContent(/contact us/i);
-    expect(alert.textContent).not.toMatch(/CLOUDINARY|env/i);
+  beforeAll(() => {
+    // jsdom has no object URLs; the uploader uses one for the local preview
+    URL.createObjectURL = jest.fn(() => 'blob:preview');
+    URL.revokeObjectURL = jest.fn();
   });
 
-  it('renders the upload control when configured', async () => {
-    mockConfig.mockResolvedValue({ cloudName: 'mycloud', uploadPreset: 'preset' });
-
+  it('renders the upload control', async () => {
     render(<MediaUploader uploadedMedia={[]} onMediaChange={jest.fn()} />);
 
     expect(await screen.findByRole('button')).toBeInTheDocument();
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
+  it('uploads a chosen file to our server and adds it to the post', async () => {
+    const user = userEvent.setup();
+    const onMediaChange = jest.fn();
+    mockUpload.mockResolvedValue({
+      publicId: 'AbCdEfGhIjKlMnOpQrStUv',
+      publicUrl: 'https://mockingbird.example/media/AbCdEfGhIjKlMnOpQrStUv.jpg',
+      resourceType: 'image',
+      format: 'jpg',
+      bytes: 3,
+      originalFilename: 'cat.jpg',
+    });
+    const { container } = render(<MediaUploader uploadedMedia={[]} onMediaChange={onMediaChange} />);
+
+    const file = new File([new Uint8Array([0xff, 0xd8, 0xff])], 'cat.jpg', { type: 'image/jpeg' });
+    await user.upload(container.querySelector('input[type="file"]') as HTMLInputElement, file);
+
+    await waitFor(() =>
+      expect(onMediaChange).toHaveBeenCalledWith([
+        {
+          publicId: 'AbCdEfGhIjKlMnOpQrStUv',
+          publicUrl: 'https://mockingbird.example/media/AbCdEfGhIjKlMnOpQrStUv.jpg',
+          resourceType: 'image',
+          format: 'jpg',
+          originalFilename: 'cat.jpg',
+          previewUrl: 'blob:preview',
+        },
+      ])
+    );
+    expect(mockUpload).toHaveBeenCalledWith(file, expect.any(Function));
+  });
+
+  it('shows which files failed to upload', async () => {
+    const user = userEvent.setup();
+    mockUpload.mockRejectedValue(new Error('The file is larger than 25 MB.'));
+    const { container } = render(<MediaUploader uploadedMedia={[]} onMediaChange={jest.fn()} />);
+
+    await user.upload(
+      container.querySelector('input[type="file"]') as HTMLInputElement,
+      new File(['x'], 'huge.jpg', { type: 'image/jpeg' })
+    );
+
+    expect(await screen.findByRole('alert')).toHaveTextContent('Failed to upload: huge.jpg');
+  });
+
   it('opens a full-size preview of an uploaded image and closes it', async () => {
-    mockConfig.mockResolvedValue({ cloudName: 'mycloud', uploadPreset: 'preset' });
     const user = userEvent.setup();
     const media = {
       publicId: 'p1',
@@ -68,7 +103,6 @@ describe('MediaUploader', () => {
 
     beforeEach(() => {
       jest.clearAllMocks();
-      mockConfig.mockResolvedValue({ cloudName: 'mycloud', uploadPreset: 'preset' });
     });
 
     it('uploads a JPEG as the thumbnail of the video', async () => {
@@ -81,6 +115,7 @@ describe('MediaUploader', () => {
       await user.upload(screen.getByTestId('thumbnail-input-v1'), jpeg());
 
       await waitFor(() => expect(onMediaChange).toHaveBeenCalledWith([{ ...video, thumbnail }]));
+      expect(mockUpload).toHaveBeenCalledWith(expect.any(File), undefined, { kind: 'thumbnail' });
     });
 
     it.each([

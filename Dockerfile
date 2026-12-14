@@ -28,6 +28,12 @@ ENV HOSTNAME=0.0.0.0
 
 RUN addgroup -S app && adduser -S app -G app
 
+# Uploaded media (MEDIA_DIR). Mount a volume here; a new named volume takes over
+# this directory's owner, so the non-root app user can write to it.
+RUN mkdir -p /data/media && chown app:app /data/media
+ENV MEDIA_DIR=/data/media
+VOLUME /data/media
+
 # Standalone server (+ the traced node_modules it needs, incl. `pg`), static assets, public folder.
 COPY --from=build --chown=app:app /app/public ./public
 COPY --from=build --chown=app:app /app/.next/standalone ./

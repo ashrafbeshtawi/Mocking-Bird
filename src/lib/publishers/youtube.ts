@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { fetchMedia } from '@/lib/media/files';
 import { GOOGLE_REVOKE_URL, GOOGLE_TOKEN_URL, YOUTUBE_TITLE_MAX } from '@/lib/youtube';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
@@ -138,8 +139,8 @@ export class YouTubePublisher {
     const video = videos[0];
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(video.publicUrl);
+    // ponytail: buffers the whole video in memory; stream it from disk if large videos exhaust RAM.
+    const download = await fetchMedia(video.publicUrl);
     if (!download.ok) throw new Error(`Could not download video ${video.publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/*';
     const bytes = await download.arrayBuffer();
@@ -195,7 +196,7 @@ export class YouTubePublisher {
   }
 
   private async setThumbnail(accessToken: string, videoId: string, thumbnailUrl: string): Promise<void> {
-    const image = await fetch(thumbnailUrl);
+    const image = await fetchMedia(thumbnailUrl);
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }

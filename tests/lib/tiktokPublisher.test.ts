@@ -166,8 +166,100 @@ describe('TikTokPublisher', () => {
     const twoVideos = await publisher.publishToAccounts({ text: '', settings, cloudinaryMedia: [video, video] }, [account(3_600_000)]);
 
     expect(noPrivacy.failed[0].error.message).toBe('Choose who can view the TikTok post.');
-    expect(twoVideos.failed[0].error.message).toBe('TikTok posts take exactly one video.');
+    expect(twoVideos.failed[0].error.message).toBe('TikTok posts take exactly one video, or up to 35 photos.');
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  describe('media in our own store', () => {
+    const originalBase = process.env.NEXTAUTH_URL;
+    const ownUrl = (id: string, ext: string) => `https://mb.example/media/${id}.${ext}`;
+    const ownVideo: CloudinaryMediaInfo = {
+      publicId: 'AbCdEfGhIjKlMnOpQrStUv',
+      publicUrl: ownUrl('AbCdEfGhIjKlMnOpQrStUv', 'mp4'),
+      resourceType: 'video',
+      format: 'mp4',
+      originalFilename: 'dance.mp4',
+    };
+    const photo = (id: string, ext = 'jpg'): CloudinaryMediaInfo => ({
+      publicId: id,
+      publicUrl: ownUrl(id, ext),
+      resourceType: 'image',
+      format: ext,
+      originalFilename: `${id}.${ext}`,
+    });
+
+    beforeEach(() => {
+      process.env.NEXTAUTH_URL = 'https://mb.example';
+      const base = fetchMock.getMockImplementation()!;
+      fetchMock.mockImplementation(async (url, options) =>
+        String(url).endsWith('/v2/post/publish/content/init/')
+          ? json({ data: { publish_id: 'photo-7' }, error: { code: 'ok' } })
+          : base(url, options)
+      );
+    });
+
+    afterEach(() => {
+      process.env.NEXTAUTH_URL = originalBase;
+    });
+
+    it('lets TikTok pull our own video from its URL instead of uploading it', async () => {
+      const { successful, failed } = await publisher.publishToAccounts(
+        { text: 'Watch this', settings, cloudinaryMedia: [ownVideo] },
+        [account(3_600_000)]
+      );
+
+      expect(failed).toEqual([]);
+      expect(successful[0].post_id).toBe('pub-42');
+      const body = JSON.parse(callTo('/v2/post/publish/video/init/')[1].body);
+      expect(body.source_info).toEqual({ source: 'PULL_FROM_URL', video_url: ownVideo.publicUrl });
+      expect(body.post_info).toMatchObject({ title: 'Watch this', privacy_level: 'SELF_ONLY' });
+      // Nothing is downloaded or uploaded by us
+      expect(fetchMock.mock.calls.some(([url]) => String(url) === ownVideo.publicUrl)).toBe(false);
+      expect(callTo('https://upload.tiktok/session')).toBeUndefined();
+    });
+
+    it('posts our images as a TikTok photo post pulled from their URLs', async () => {
+      const photos = [photo('AAAAAAAAAAAAAAAAAAAAAA'), photo('BBBBBBBBBBBBBBBBBBBBBB', 'webp')];
+
+      const { successful, failed } = await publisher.publishToAccounts(
+        { text: 'Gallery', settings, cloudinaryMedia: photos },
+        [account(3_600_000)]
+      );
+
+      expect(failed).toEqual([]);
+      expect(successful[0].post_id).toBe('photo-7');
+      expect(JSON.parse(callTo('/v2/post/publish/content/init/')[1].body)).toEqual({
+        post_info: {
+          description: 'Gallery',
+          privacy_level: 'SELF_ONLY',
+          disable_comment: false,
+          brand_organic_toggle: false,
+          brand_content_toggle: false,
+        },
+        source_info: { source: 'PULL_FROM_URL', photo_cover_index: 0, photo_images: photos.map((p) => p.publicUrl) },
+        post_mode: 'DIRECT_POST',
+        media_type: 'PHOTO',
+      });
+    });
+
+    it('refuses photos TikTok cannot pull, before calling TikTok', async () => {
+      const cloudinaryPhoto: CloudinaryMediaInfo = {
+        publicId: 'old',
+        publicUrl: 'https://res.cloudinary.com/demo/old.jpg',
+        resourceType: 'image',
+        format: 'jpg',
+        originalFilename: 'old.jpg',
+      };
+      const old = await publisher.publishToAccounts({ text: '', settings, cloudinaryMedia: [cloudinaryPhoto] }, [account(3_600_000)]);
+      const png = await publisher.publishToAccounts(
+        { text: '', settings, cloudinaryMedia: [photo('CCCCCCCCCCCCCCCCCCCCCC', 'png')] },
+        [account(3_600_000)]
+      );
+
+      expect(old.failed[0].error.message).toBe('TikTok photo posts need images uploaded to MockingBird. Upload old.jpg again.');
+      expect(png.failed[0].error.message).toMatch(/JPEG or WebP images only/);
+      expect(fetchMock).not.toHaveBeenCalled();
+    });
   });
 });
 
