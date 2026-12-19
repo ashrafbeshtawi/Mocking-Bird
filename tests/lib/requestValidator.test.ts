@@ -1,6 +1,9 @@
 import { hasAnyDestination, parsePublishRequest } from '@/lib/publish/validators/requestValidator';
 import type { PublishRequest } from '@/lib/publish/types';
-import { fetchMedia, isAllowedMediaUrl, MEDIA_MAX_BYTES, MediaFetchError } from '@/lib/publish/mediaUrl';
+import { fetchMedia, isAllowedMediaUrl, MediaFetchError } from '@/lib/publish/mediaUrl';
+import { maxBytesFor } from '@/lib/media/files';
+
+const MAX_IMAGE_BYTES = maxBytesFor('image');
 
 const parsed = async (body: object) => (await parsePublishRequest({ text: 'hi', ...body })).data as PublishRequest;
 
@@ -28,12 +31,21 @@ const item = (resourceType: 'image' | 'video', extra: object = {}) => ({
   ...extra,
 });
 
-const originalCloudinaryUrl = process.env.CLOUDINARY_URL;
+const OWN_ID = 'AbCdEfGhIjKlMnOpQrStUv';
+const own = (resourceType: 'image' | 'video', extra: object = {}) => ({
+  publicId: OWN_ID,
+  publicUrl: `https://mb.example/media/${OWN_ID}.${resourceType === 'video' ? 'mp4' : 'jpg'}`,
+  resourceType,
+  ...extra,
+});
+
+const originalEnv = { ...process.env };
 beforeEach(() => {
   process.env.CLOUDINARY_URL = 'cloudinary://123456:secret@demo';
+  process.env.NEXTAUTH_URL = 'https://mb.example';
 });
 afterAll(() => {
-  process.env.CLOUDINARY_URL = originalCloudinaryUrl;
+  process.env = { ...originalEnv };
 });
 
 describe('isAllowedMediaUrl', () => {
@@ -42,6 +54,7 @@ describe('isAllowedMediaUrl', () => {
     ['a video without a version segment', `${CLOUD}/video/upload/mocking-bird/m1.mp4`, 'mocking-bird/m1'],
     ['a URL with transformations', `${CLOUD}/image/upload/c_limit,w_1280/v1/mocking-bird/m1.jpg`, 'mocking-bird/m1'],
     ['a URL without a file extension', `${CLOUD}/image/upload/v1/mocking-bird/m1`, 'mocking-bird/m1'],
+    ['our own media file', `https://mb.example/media/${OWN_ID}.mp4`, OWN_ID],
   ])('accepts %s', (_case, url, publicId) => {
     expect(isAllowedMediaUrl(url, publicId)).toBe(true);
   });
@@ -60,22 +73,37 @@ describe('isAllowedMediaUrl', () => {
     ['a path escaping the cloud folder', `${CLOUD}/../evil/image/upload/v1/m1.jpg`, 'm1'],
     ['an empty publicId', `${CLOUD}/image/upload/v1/m1.jpg`, ''],
     ['something that is not a URL', 'not a url', 'm1'],
+    ['our media under another id', `https://mb.example/media/${OWN_ID}.mp4`, 'm1'],
+    ['a media path on another host', `https://evil.example/media/${OWN_ID}.mp4`, OWN_ID],
+    ['a media path leaving the folder', `https://mb.example/media/../${OWN_ID}.mp4`, OWN_ID],
   ])('rejects %s', (_case, url, publicId) => {
     expect(isAllowedMediaUrl(url, publicId)).toBe(false);
   });
 
-  it('rejects everything when Cloudinary is not configured', () => {
+  it('rejects Cloudinary URLs when Cloudinary is not configured, but keeps our own media', () => {
     delete process.env.CLOUDINARY_URL;
     expect(isAllowedMediaUrl(`${CLOUD}/image/upload/v1/m1.jpg`, 'm1')).toBe(false);
+    expect(isAllowedMediaUrl(`https://mb.example/media/${OWN_ID}.jpg`, OWN_ID)).toBe(true);
   });
 });
 
 describe('parsePublishRequest media URLs', () => {
-  it('keeps media hosted on our Cloudinary cloud', async () => {
-    const result = await parsePublishRequest({ text: 'hi', cloudinaryMedia: [item('image'), item('video')] });
+  it('keeps our own media and media on our Cloudinary cloud', async () => {
+    const result = await parsePublishRequest({ text: 'hi', cloudinaryMedia: [own('image'), item('image'), item('video')] });
 
     expect(result.success).toBe(true);
-    expect(result.data?.cloudinaryMedia.map((m) => m.publicUrl)).toEqual([item('image').publicUrl, item('video').publicUrl]);
+    expect(result.data?.cloudinaryMedia.map((m) => m.publicUrl)).toEqual([
+      own('image').publicUrl,
+      item('image').publicUrl,
+      item('video').publicUrl,
+    ]);
+  });
+
+  it('keeps the thumbnail of our own video', async () => {
+    const ownThumbnail = { publicId: 'ThUmBnAiLtHuMbNaIl0001', publicUrl: 'https://mb.example/media/ThUmBnAiLtHuMbNaIl0001.jpg' };
+    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [own('video', { thumbnail: ownThumbnail })] });
+
+    expect(cloudinaryMedia[0].thumbnail).toEqual(ownThumbnail);
   });
 
   it.each([
@@ -83,13 +111,14 @@ describe('parsePublishRequest media URLs', () => {
     ['the metadata service', 'http://169.254.169.254/latest/meta-data/'],
     ['another Cloudinary cloud', 'https://res.cloudinary.com/evil/image/upload/v1/mocking-bird/m1.jpg'],
     ['an asset other than its publicId', `${CLOUD}/image/upload/v1/mocking-bird/other.jpg`],
+    ['a media path on another host', `https://evil.example/media/${OWN_ID}.jpg`],
   ])('rejects the request when a media URL points to %s', async (_case, publicUrl) => {
     const result = await parsePublishRequest({
       text: 'hi',
       cloudinaryMedia: [item('image'), item('image', { publicUrl, originalFilename: 'evil.jpg' })],
     });
 
-    expect(result).toEqual({ success: false, error: 'Media "evil.jpg" must be uploaded to this app\'s Cloudinary account.' });
+    expect(result).toEqual({ success: false, error: 'Media "evil.jpg" must be uploaded to this app.' });
   });
 
   it('drops a video thumbnail hosted elsewhere', async () => {
@@ -118,7 +147,7 @@ describe('fetchMedia', () => {
 
     expect(Buffer.from(bytes).toString()).toBe('jpeg');
     expect(contentType).toBe('image/jpeg');
-    expect(fetchSpy).toHaveBeenCalledWith(url, { signal: expect.any(AbortSignal) });
+    expect(fetchSpy).toHaveBeenCalledWith(url, { signal: expect.any(AbortSignal), cache: 'no-store' });
   });
 
   it('never requests a URL outside our Cloudinary cloud', async () => {
@@ -128,14 +157,14 @@ describe('fetchMedia', () => {
 
   it('refuses a file whose declared size exceeds the cap', async () => {
     fetchSpy.mockResolvedValue(
-      new Response('x', { headers: { 'content-length': String(MEDIA_MAX_BYTES.image + 1) } })
+      new Response('x', { headers: { 'content-length': String(MAX_IMAGE_BYTES + 1) } })
     );
 
     await expect(fetchMedia(url, 'image', { label: 'thumbnail' })).rejects.toThrow('The thumbnail is larger than the 25 MB limit.');
   });
 
   it('stops reading a file that grows past the cap without declaring its size', async () => {
-    const chunk = new Uint8Array(MEDIA_MAX_BYTES.image / 4);
+    const chunk = new Uint8Array(MAX_IMAGE_BYTES / 4);
     let sent = 0;
     const endless = new ReadableStream<Uint8Array>({
       pull(controller) {

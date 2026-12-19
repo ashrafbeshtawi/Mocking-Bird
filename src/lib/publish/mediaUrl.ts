@@ -1,24 +1,27 @@
-import { getCloudinaryCloudName } from '@/lib/services/cloudinaryService';
+import { getMediaObject, maxBytesFor, mediaTypeForExt, ownMediaFromUrl } from '@/lib/media/files';
 
 /**
- * Media URLs come from the client (or from stored history), and the server downloads
- * them itself. Only assets on our own Cloudinary cloud are fetched, so a URL cannot
- * point the server at internal hosts, and every download is capped in time and size.
+ * Media URLs come from the client (or from stored history), and the server reads
+ * them itself. Only two kinds are accepted, so a URL cannot point the server at
+ * internal hosts:
+ * - our own media (/media/<id>.<ext>), read from the media bucket, never over the network;
+ * - assets on our own Cloudinary cloud, uploaded before the media store.
+ * Every read is capped in size, downloads also in time.
  */
 
 export type MediaKind = 'image' | 'video';
 
 const MB = 1024 * 1024;
-/** Largest file downloaded per kind; anything bigger is refused before it fills memory. */
-export const MEDIA_MAX_BYTES: Record<MediaKind, number> = { image: 25 * MB, video: 512 * MB };
 /** How long one download, body included, may take. */
 export const MEDIA_TIMEOUT_MS: Record<MediaKind, number> = { image: 60_000, video: 10 * 60_000 };
 
 const CLOUDINARY_HOST = 'res.cloudinary.com';
 
+/** Our cloud from CLOUDINARY_URL (cloudinary://key:secret@cloud); without it no Cloudinary URL is accepted. */
 function cloudName(): string | null {
   try {
-    return getCloudinaryCloudName();
+    const url = process.env.CLOUDINARY_URL;
+    return url ? new URL(url).hostname || null : null;
   } catch {
     return null;
   }
@@ -27,12 +30,16 @@ function cloudName(): string | null {
 const escapeRegExp = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /**
- * Whether `url` is an https asset on our Cloudinary cloud
- * (https://res.cloudinary.com/<cloud>/<image|video>/upload/...). With a publicId, the
- * path must also end in that asset (optionally followed by a file extension).
+ * Whether `url` is one of our own media files or an https asset on our Cloudinary
+ * cloud (https://res.cloudinary.com/<cloud>/<image|video>/upload/...). With a
+ * publicId, the file must be that item: our media id, or the end of the Cloudinary
+ * path (optionally followed by a file extension).
  */
 export function isAllowedMediaUrl(url: unknown, publicId?: string): url is string {
   if (typeof url !== 'string') return false;
+  const own = ownMediaFromUrl(url);
+  if (own) return publicId === undefined || own.id === publicId;
+
   const cloud = cloudName();
   if (!cloud) return false;
 
@@ -81,8 +88,9 @@ export interface FetchedMedia {
 }
 
 /**
- * Downloads a media file from our Cloudinary cloud, refusing any other URL, giving up
- * after the kind's timeout and aborting as soon as the file exceeds the kind's size cap.
+ * Reads a media file: ours from the bucket, an old one from our Cloudinary cloud.
+ * Refuses any other URL, gives up on a download after the kind's timeout and aborts
+ * as soon as the file exceeds the kind's size limit (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB).
  */
 export async function fetchMedia(
   url: string,
@@ -92,17 +100,21 @@ export async function fetchMedia(
   const label = options.label ?? kind;
   if (!isAllowedMediaUrl(url, options.publicId)) {
     throw new MediaFetchError(
-      `Refusing to download the ${label}: it is not a media file uploaded to this app's Cloudinary account.`,
+      `Refusing to download the ${label}: it is not a media file uploaded to this app.`,
       { refused: true }
     );
   }
-  const maxBytes = MEDIA_MAX_BYTES[kind];
+  const maxBytes = maxBytesFor(kind);
   const tooLarge = () =>
     new MediaFetchError(`The ${label} is larger than the ${Math.round(maxBytes / MB)} MB limit.`, { refused: true });
 
+  const own = ownMediaFromUrl(url);
   let response: Response;
   try {
-    response = await fetch(url, { signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS[kind]) });
+    response = own
+      ? await getMediaObject(own)
+      : // no-store: Next.js would otherwise keep the whole body in its fetch cache
+        await fetch(url, { signal: AbortSignal.timeout(MEDIA_TIMEOUT_MS[kind]), cache: 'no-store' });
   } catch (error) {
     throw new MediaFetchError(`Could not download the ${label}: ${error instanceof Error ? error.message : String(error)}`);
   }
@@ -144,5 +156,5 @@ export async function fetchMedia(
     bytes.set(chunk, offset);
     offset += chunk.byteLength;
   }
-  return { bytes, contentType: response.headers.get('content-type') };
+  return { bytes, contentType: own ? mediaTypeForExt(own.ext)!.mime : response.headers.get('content-type') };
 }

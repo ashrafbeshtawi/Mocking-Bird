@@ -79,7 +79,7 @@ describe('retryFailedDestinations', () => {
 
     const outcome = await retryFailedDestinations(pool, '7', 99);
 
-    expect(outcome).toEqual({ ok: false, status: 400, error: 'Media "a.jpg" must be uploaded to this app\'s Cloudinary account.' });
+    expect(outcome).toEqual({ ok: false, status: 400, error: 'Media "a.jpg" must be uploaded to this app.' });
     expect(mockMedia).not.toHaveBeenCalled();
     expect(mockExecute).not.toHaveBeenCalled();
     expect(updateCall(query)).toBeUndefined();

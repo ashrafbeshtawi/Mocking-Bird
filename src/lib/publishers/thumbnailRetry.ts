@@ -16,10 +16,10 @@ export class ThumbnailError extends Error {
 export const isRetryableStatus = (status: number) => status === 404 || status === 409 || status === 429 || status >= 500;
 
 /**
- * Downloads a custom thumbnail from our Cloudinary cloud. Failures become ThumbnailErrors:
+ * Reads a custom thumbnail (our media or our Cloudinary cloud). Failures become ThumbnailErrors:
  * refused URLs and oversized files are final, HTTP errors retry by status, network errors retry.
  */
-export async function fetchThumbnail(thumbnail: MediaThumbnail): Promise<Uint8Array> {
+export async function fetchThumbnail(thumbnail: Pick<MediaThumbnail, 'publicUrl'> & Partial<MediaThumbnail>): Promise<Uint8Array> {
   try {
     const { bytes } = await fetchMedia(thumbnail.publicUrl, 'image', { publicId: thumbnail.publicId, label: 'thumbnail' });
     return bytes;

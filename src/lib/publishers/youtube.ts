@@ -139,7 +139,7 @@ export class YouTubePublisher {
     const video = videos[0];
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
+    // ponytail: buffers the whole video in memory; read it by range if large videos exhaust RAM.
     const download = await fetchMedia(video.publicUrl, 'video', { publicId: video.publicId });
     const contentType = download.contentType ?? 'video/*';
     const bytes = download.bytes;

@@ -20,12 +20,14 @@ process.env.CLOUDINARY_URL = 'cloudinary://123456:secret@demo';
 
 describe('FacebookPublisher video thumbnails', () => {
   const publisher = new FacebookPublisher({} as Pool, [0, 0, 0]);
+  let fetchSpy: jest.SpyInstance;
 
   beforeEach(() => {
     jest.resetAllMocks();
     jest.spyOn(console, 'info').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    mockedAxios.get.mockResolvedValue({ data: new Uint8Array([9, 9]).buffer });
+    // The thumbnail is downloaded through fetchMedia (a new Response per attempt: a body reads once)
+    fetchSpy = jest.spyOn(global, 'fetch').mockImplementation(async () => new Response(new Uint8Array([9, 9])));
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -39,10 +41,7 @@ describe('FacebookPublisher video thumbnails', () => {
 
     expect(failed).toEqual([]);
     expect(successful).toEqual([{ platform: 'facebook', page_id: 'p1', result: { video_posts: ['v1'] } }]);
-    expect(mockedAxios.get).toHaveBeenCalledWith(
-      video.thumbnailUrl,
-      expect.objectContaining({ responseType: 'arraybuffer', maxContentLength: expect.any(Number), timeout: expect.any(Number) })
-    );
+    expect(fetchSpy).toHaveBeenCalledWith(video.thumbnailUrl, expect.objectContaining({ signal: expect.any(AbortSignal) }));
     const [, form, config] = postTo('/v1/thumbnails')!;
     expect(config).toMatchObject({ headers: { Authorization: 'Bearer page-token' } });
     const body = (form as { getBuffer: () => Buffer }).getBuffer().toString();
@@ -81,7 +80,7 @@ describe('FacebookPublisher video thumbnails', () => {
     await publisher.publishToPages({ text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }] }, [page]);
 
     expect(postTo('/thumbnails')).toBeUndefined();
-    expect(mockedAxios.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('never downloads a thumbnail hosted outside our Cloudinary cloud', async () => {
@@ -92,7 +91,7 @@ describe('FacebookPublisher video thumbnails', () => {
       [page]
     );
 
-    expect(mockedAxios.get).not.toHaveBeenCalled();
+    expect(fetchSpy).not.toHaveBeenCalled();
     expect(successful[0].warning).toMatch(/thumbnail was not set/);
   });
 });

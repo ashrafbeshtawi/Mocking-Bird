@@ -11,6 +11,10 @@ jest.mock('@/lib/services/cloudinaryService', () => ({
   cleanupCloudinaryMedia: jest.fn(),
 }));
 
+jest.mock('@/lib/media/store', () => ({
+  deleteUserMedia: jest.fn().mockResolvedValue(0),
+}));
+
 jest.mock('@/lib/publishers/youtube', () => ({
   revokeYouTubeTokens: jest.fn(),
 }));
@@ -22,6 +26,7 @@ jest.mock('@/lib/publishers/tiktok', () => ({
 import { DELETE } from '@/app/api/account/route';
 import { getAuthUserId } from '@/lib/api-auth';
 import { cleanupCloudinaryMedia } from '@/lib/services/cloudinaryService';
+import { deleteUserMedia } from '@/lib/media/store';
 import pool from '@/lib/db';
 import { revokeYouTubeTokens } from '@/lib/publishers/youtube';
 import { revokeTikTokTokens } from '@/lib/publishers/tiktok';
@@ -45,12 +50,31 @@ describe('DELETE /api/account', () => {
     expect(mockQuery).not.toHaveBeenCalled();
   });
 
-  it("removes the user's unpublished Cloudinary media, then the user row", async () => {
+  it("deletes the user's uploaded files before the user row", async () => {
+    const deleteMock = deleteUserMedia as jest.Mock;
+    mockQuery
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rows: [] })
+      .mockResolvedValueOnce({ rowCount: 1 });
+
+    const response = await DELETE();
+
+    expect(response.status).toBe(200);
+    expect(deleteMock).toHaveBeenCalledWith('42');
+    expect(deleteMock.mock.invocationCallOrder[0]).toBeLessThan(
+      mockQuery.mock.invocationCallOrder[mockQuery.mock.calls.length - 1]
+    );
+  });
+
+  it("removes the user's old Cloudinary media from drafts, then the user row", async () => {
     mockQuery
       .mockResolvedValueOnce({
         rows: [
-          { media: { publicId: 'mocking-bird/uploads/a', resourceType: 'image' } },
+          { media: { publicId: 'mocking-bird/uploads/a', publicUrl: 'https://res.cloudinary.com/demo/a.jpg', resourceType: 'image' } },
           { media: { publicUrl: 'https://example.com/external.jpg' } }, // no publicId → nothing to delete
+          // Our own media is deleted from the media store, never sent to Cloudinary
+          { media: { publicId: 'AbCdEfGhIjKlMnOpQrStUv', publicUrl: 'https://mb.example/media/AbCdEfGhIjKlMnOpQrStUv.jpg', resourceType: 'image' } },
           { media: null },
         ],
       })
@@ -68,7 +92,14 @@ describe('DELETE /api/account', () => {
   it("removes a video's custom thumbnail together with the video", async () => {
     mockQuery
       .mockResolvedValueOnce({
-        rows: [{ media: { publicId: 'v1', resourceType: 'video', thumbnail: { publicId: 't1', publicUrl: 'https://x/t1.jpg' } } }],
+        rows: [{
+          media: {
+            publicId: 'v1',
+            publicUrl: 'https://res.cloudinary.com/demo/v1.mp4',
+            resourceType: 'video',
+            thumbnail: { publicId: 't1', publicUrl: 'https://res.cloudinary.com/demo/t1.jpg' },
+          },
+        }],
       })
       .mockResolvedValueOnce({ rows: [] })
       .mockResolvedValueOnce({ rows: [] })
@@ -112,6 +143,7 @@ describe('DELETE /api/account', () => {
   });
 
   it('returns 500 and keeps the account when the database fails', async () => {
+    (deleteUserMedia as jest.Mock).mockResolvedValueOnce(0);
     mockQuery.mockRejectedValueOnce(new Error('connection refused'));
 
     const response = await DELETE();

@@ -4,8 +4,8 @@ import { Pool } from 'pg';
 import FormData from 'form-data';
 import { MediaFile } from '@/types/interfaces';
 import { createLogger } from '@/lib/logger';
-import { MEDIA_MAX_BYTES, MEDIA_TIMEOUT_MS, isAllowedMediaUrl } from '@/lib/publish/mediaUrl';
-import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
+import { isAllowedMediaUrl } from '@/lib/publish/mediaUrl';
+import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, fetchThumbnail, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
 const logger = createLogger('FacebookPublisher');
 
@@ -152,7 +152,7 @@ export class FacebookPublisher {
     if (!isAllowedMediaUrl(thumbnailUrl)) {
       return {
         videoId,
-        warning: `${video.filename} was published, but its thumbnail was not set: it is not hosted on this app's Cloudinary account.`,
+        warning: `${video.filename} was published, but its thumbnail was not set: it is not a media file uploaded to this app.`,
       };
     }
     const errorMessage = (error: unknown) =>
@@ -163,18 +163,15 @@ export class FacebookPublisher {
       await retryThumbnail(
         async () => {
           try {
-            const image = await axios.get<ArrayBuffer>(thumbnailUrl, {
-              responseType: 'arraybuffer',
-              maxContentLength: MEDIA_MAX_BYTES.image,
-              timeout: MEDIA_TIMEOUT_MS.image,
-            });
+            const image = Buffer.from(await fetchThumbnail({ publicUrl: thumbnailUrl }));
             const formData = new FormData();
-            formData.append('source', Buffer.from(image.data), { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
+            formData.append('source', image, { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
             formData.append('is_preferred', 'true');
             await axios.post(`https://graph.facebook.com/v19.0/${videoId}/thumbnails`, formData, {
               headers: { ...formData.getHeaders(), Authorization: `Bearer ${accessToken}` },
             });
           } catch (error) {
+            if (error instanceof ThumbnailError) throw error; // from fetchThumbnail, already classified
             const status = axios.isAxiosError(error) ? error.response?.status : undefined;
             // No response at all is a network failure, worth another try
             throw new ThumbnailError(errorMessage(error), status === undefined || isRetryableStatus(status));

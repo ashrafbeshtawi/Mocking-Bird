@@ -8,10 +8,7 @@ import PlayCircleOutlineIcon from '@mui/icons-material/PlayCircleOutline';
 import AddPhotoAlternateIcon from '@mui/icons-material/AddPhotoAlternate';
 import HideImageIcon from '@mui/icons-material/HideImage';
 import { MediaPreviewDialog } from '@/components/publish/MediaPreviewDialog';
-import {
-  uploadToCloudinaryClient,
-  getCloudinaryClientConfig,
-} from '@/lib/cloudinary/clientUpload';
+import { uploadMedia } from '@/lib/media/clientUpload';
 import type { MediaThumbnail } from '@/lib/publish/types';
 
 // JPEG is the one format every platform's cover accepts; 2 MB is YouTube's thumbnail limit.
@@ -51,15 +48,6 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
   /** publicId of the video whose thumbnail is uploading. */
   const [thumbnailUploadingFor, setThumbnailUploadingFor] = useState<string | null>(null);
 
-  // null = config still loading; only a definite "not configured" hides the uploader
-  const [isConfigured, setIsConfigured] = useState<boolean | null>(null);
-
-  useEffect(() => {
-    getCloudinaryClientConfig()
-      .then((config) => setIsConfigured(Boolean(config.cloudName && config.uploadPreset)))
-      .catch(() => setIsConfigured(false));
-  }, []);
-
   const handleFileChange = useCallback(
     async (e: React.ChangeEvent<HTMLInputElement>) => {
       if (!e.target.files || e.target.files.length === 0) return;
@@ -88,7 +76,7 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
       // Upload each file
       const uploadPromises = newFiles.map(async (file) => {
         try {
-          const result = await uploadToCloudinaryClient(file, (progress) => {
+          const result = await uploadMedia(file, (progress) => {
             setUploadingFiles((prev) =>
               prev.map((uf) =>
                 uf.file.name === file.name ? { ...uf, progress } : uf
@@ -104,8 +92,6 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
             publicUrl: result.publicUrl,
             resourceType: result.resourceType,
             format: result.format,
-            width: result.width,
-            height: result.height,
             originalFilename: result.originalFilename,
             previewUrl,
           };
@@ -199,7 +185,7 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
 
       setThumbnailUploadingFor(video.publicId);
       try {
-        const result = await uploadToCloudinaryClient(file);
+        const result = await uploadMedia(file, undefined, { kind: 'thumbnail' });
         setThumbnail(video.publicId, { publicId: result.publicId, publicUrl: result.publicUrl });
       } catch (error) {
         setUploadError(`Failed to upload the thumbnail: ${error instanceof Error ? error.message : 'Upload failed'}`);
@@ -215,16 +201,6 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
   useEffect(() => {
     onUploadingChange?.(isUploading);
   }, [isUploading, onUploadingChange]);
-
-  if (isConfigured === false) {
-    return (
-      <Box sx={{ mb: 2 }}>
-        <Alert severity="warning">
-          Media upload is currently unavailable. Please try again later or contact us.
-        </Alert>
-      </Box>
-    );
-  }
 
   return (
     <Box sx={{ mb: 2 }}>

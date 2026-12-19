@@ -126,8 +126,8 @@ export function validateAccountArrays(
 }
 
 /**
- * The thumbnail of a video item when it is well-formed and hosted on our Cloudinary cloud;
- * images and malformed or foreign thumbnails get none.
+ * The thumbnail of a video item when it is well-formed and one of our media files
+ * (or on our Cloudinary cloud); images and malformed or foreign thumbnails get none.
  */
 function parseThumbnail(item: CloudinaryMediaInfo): MediaThumbnail | undefined {
   const thumbnail = item.thumbnail as Partial<MediaThumbnail> | undefined;
@@ -139,8 +139,9 @@ function parseThumbnail(item: CloudinaryMediaInfo): MediaThumbnail | undefined {
 }
 
 /**
- * Validates Cloudinary media info. The server downloads these URLs, so an item whose
- * URL is not an asset on our Cloudinary cloud matching its publicId rejects the request.
+ * Validates media info. The server reads these URLs, so an item whose URL is not
+ * our media file (or an asset on our Cloudinary cloud) matching its publicId
+ * rejects the request.
  */
 export function validateCloudinaryMedia(media: unknown[]): ValidationResult<CloudinaryMediaInfo[]> {
   if (!Array.isArray(media)) {
@@ -165,7 +166,7 @@ export function validateCloudinaryMedia(media: unknown[]): ValidationResult<Clou
         if (!isAllowedMediaUrl(mediaItem.publicUrl, mediaItem.publicId)) {
           return {
             success: false,
-            error: `Media "${typeof mediaItem.originalFilename === 'string' && mediaItem.originalFilename ? mediaItem.originalFilename : mediaItem.publicId}" must be uploaded to this app's Cloudinary account.`,
+            error: `Media "${typeof mediaItem.originalFilename === 'string' && mediaItem.originalFilename ? mediaItem.originalFilename : mediaItem.publicId}" must be uploaded to this app.`,
           };
         }
         const thumbnail = parseThumbnail(mediaItem);

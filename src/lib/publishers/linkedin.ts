@@ -167,7 +167,7 @@ export class LinkedInPublisher {
     video: CloudinaryMediaInfo,
     thumbnail?: MediaThumbnail
   ): Promise<{ urn: string; warning?: string }> {
-    // ponytail: buffers the whole video in memory; stream ranges from Cloudinary if large videos exhaust RAM.
+    // ponytail: buffers the whole video in memory; read it by range if large videos exhaust RAM.
     const { bytes } = await fetchMedia(video.publicUrl, 'video', { publicId: video.publicId });
 
     const init = await fetch(`${API_BASE}/videos?action=initializeUpload`, {
