@@ -40,8 +40,5 @@ yarn-error.log*
 *.tsbuildinfo
 next-env.d.ts
 
-# uploaded media in development (MEDIA_DIR)
-/.media/
-
 # local Claude Code state (settings, worktrees)
 .claude/

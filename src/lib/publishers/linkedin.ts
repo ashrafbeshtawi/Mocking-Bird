@@ -168,7 +168,7 @@ export class LinkedInPublisher {
     videoUrl: string,
     thumbnailUrl?: string
   ): Promise<{ urn: string; warning?: string }> {
-    // ponytail: buffers the whole video in memory; read the parts from disk by range if large videos exhaust RAM.
+    // ponytail: buffers the whole video in memory; read the parts from the bucket by range if large videos exhaust RAM.
     const download = await fetchMedia(videoUrl);
     if (!download.ok) throw new Error(`Could not download video ${videoUrl} (HTTP ${download.status})`);
     const bytes = new Uint8Array(await download.arrayBuffer());

@@ -43,8 +43,8 @@ const quotaMessage = (quota: number) =>
 // Uploads that are still streaming or not yet recorded hold a reservation: the
 // most bytes each may still write. Without it, uploads started together would
 // all see the same stored total and each stream up to its per-file limit onto
-// the shared disk before any of them is recorded. Kept in memory: the files
-// live on this server's local MEDIA_DIR, so there is one app process per store.
+// the shared disk before any of them is recorded. Kept in memory: one app
+// process serves all uploads.
 // On globalThis so every route bundle shares the same counters.
 const reservations = globalThis as typeof globalThis & {
   mediaInFlightBytes?: Map<number, number>;
@@ -105,7 +105,7 @@ const INSERT_WITHIN_QUOTA_SQL = `
   WHERE (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = $2::integer) + $5::bigint <= $6::bigint`;
 
 /**
- * Stores an upload: writes the stream to MEDIA_DIR under a new random id, then
+ * Stores an upload: writes the stream to the bucket under a new random id, then
  * records it with its owner so account deletion and cleanup can find it.
  * Refuses with 413 what would take the user over MEDIA_MAX_USER_MB, counting the
  * bytes reserved by the user's other unfinished uploads: before streaming when

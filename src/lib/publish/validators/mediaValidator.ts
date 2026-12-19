@@ -6,7 +6,7 @@ import { fetchMedia, isOwnMediaUrl } from '@/lib/media/files';
 const logger = createLogger('MediaValidator');
 
 /**
- * Reads a media file into a buffer: our own media from disk, older (Cloudinary)
+ * Reads a media file into a buffer: our own media from the media bucket, older (Cloudinary)
  * URLs by downloading them.
  */
 async function downloadToBuffer(
@@ -28,7 +28,7 @@ async function downloadToBuffer(
 
 /**
  * Converts media info to MediaFile objects (file buffers), which Facebook and X
- * need. Our own media is read from the media store on disk; older Cloudinary URLs
+ * need. Our own media is read from the media bucket; older Cloudinary URLs
  * stored in drafts or history are downloaded as before.
  */
 export async function processCloudinaryMedia(

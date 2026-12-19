@@ -7,14 +7,15 @@ jest.mock('@/lib/db', () => ({
   default: { query: jest.fn() },
 }));
 
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
-import os from 'os';
-import path from 'path';
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+
 import { POST } from '@/app/api/media/upload/route';
 import { GET, HEAD } from '@/app/media/[file]/route';
 import { getAuthUserId } from '@/lib/api-auth';
 import pool from '@/lib/db';
+import { getObject } from '@/lib/media/bucket';
 import { userInFlightBytes } from '@/lib/media/store';
+import { clearBucket, storedBytes, storedKeys, storeObject } from '../helpers/memoryBucket';
 
 const mockGetAuthUserId = getAuthUserId as jest.MockedFunction<typeof getAuthUserId>;
 const mockQuery = pool.query as jest.Mock;
@@ -23,13 +24,12 @@ const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 
 const MP4 = new Uint8Array(1000).map((_, i) => i % 256);
 MP4.set([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32]);
 
-let dir: string;
+const mockGetObject = getObject as jest.Mock;
 const originalEnv = { ...process.env };
 
-beforeEach(async () => {
+beforeEach(() => {
   jest.clearAllMocks();
-  dir = await mkdtemp(path.join(os.tmpdir(), 'mb-media-api-'));
-  process.env.MEDIA_DIR = dir;
+  clearBucket();
   process.env.NEXTAUTH_URL = 'https://mb.example';
   mockGetAuthUserId.mockResolvedValue('42');
   mockQuery.mockResolvedValue({ rows: [], rowCount: 1 });
@@ -37,10 +37,9 @@ beforeEach(async () => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-afterEach(async () => {
+afterEach(() => {
   process.env = { ...originalEnv };
   jest.restoreAllMocks();
-  await rm(dir, { recursive: true, force: true });
 });
 
 const upload = (body: Uint8Array | string, headers: Record<string, string>, query = '') =>
@@ -53,7 +52,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(401);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
   });
 
   it('stores the file under a random id, records its owner and returns its public URL', async () => {
@@ -69,7 +68,7 @@ describe('POST /api/media/upload', () => {
       bytes: JPEG.length,
       originalFilename: 'my cat.jpg',
     });
-    expect(new Uint8Array(await readFile(path.join(dir, `${body.publicId}.jpg`)))).toEqual(JPEG);
+    expect(storedBytes(`${body.publicId}.jpg`)).toEqual(JPEG);
     expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), [
       body.publicId,
       42,
@@ -101,7 +100,7 @@ describe('POST /api/media/upload', () => {
 
       expect(response.status).toBe(413);
       expect((await response.json()).error).toMatch(/1 MB limit/);
-      expect(await readdir(dir)).toEqual([]);
+      expect(storedKeys()).toEqual([]);
       expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
     });
 
@@ -112,7 +111,7 @@ describe('POST /api/media/upload', () => {
       const response = await upload(JPEG, { 'content-type': 'image/jpeg', 'content-length': String(JPEG.length) });
 
       expect(response.status).toBe(413);
-      expect(await readdir(dir)).toEqual([]);
+      expect(storedKeys()).toEqual([]);
     });
 
     it('stops the stream as soon as it passes what is left', async () => {
@@ -123,7 +122,7 @@ describe('POST /api/media/upload', () => {
 
       expect(response.status).toBe(413);
       expect((await response.json()).error).toMatch(/limit/);
-      expect(await readdir(dir)).toEqual([]);
+      expect(storedKeys()).toEqual([]);
     });
 
     it('removes the file again when a parallel upload used up the quota meanwhile', async () => {
@@ -134,7 +133,7 @@ describe('POST /api/media/upload', () => {
       const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
       expect(response.status).toBe(413);
-      expect(await readdir(dir)).toEqual([]);
+      expect(storedKeys()).toEqual([]);
     });
 
     it('still takes a file that fits in what is left', async () => {
@@ -179,7 +178,7 @@ describe('POST /api/media/upload', () => {
         first.finish(JPEG);
         expect((await first.response).status).toBe(201);
         expect(userInFlightBytes(42)).toBe(0);
-        expect((await readdir(dir)).length).toBe(1);
+        expect(storedKeys()).toHaveLength(1);
       });
 
       it('reserves only the declared size, so uploads that fit together all go through', async () => {
@@ -219,7 +218,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(body, { 'content-type': type });
 
     expect(response.status).toBe(status);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
     expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
   });
 
@@ -229,7 +228,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(413);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
   });
 
   it('only takes JPEG thumbnails', async () => {
@@ -245,7 +244,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(500);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
   });
 });
 
@@ -256,47 +255,56 @@ describe('GET/HEAD /media/<id>.<ext>', () => {
       params: Promise.resolve({ file }),
     });
 
-  beforeEach(async () => {
-    await writeFile(path.join(dir, `${ID}.mp4`), MP4);
+  beforeEach(() => {
+    storeObject(`${ID}.mp4`, MP4);
   });
 
-  it('serves the whole file with its type and length', async () => {
+  it('serves the whole file from the bucket with its type and length', async () => {
     const response = await serve('GET', `${ID}.mp4`);
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('video/mp4');
     expect(response.headers.get('content-length')).toBe('1000');
     expect(response.headers.get('accept-ranges')).toBe('bytes');
+    expect(response.headers.get('x-content-type-options')).toBe('nosniff');
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4);
   });
 
-  it('serves a byte range with 206', async () => {
+  it('passes the Range header to the bucket and its 206 answer back', async () => {
+    mockGetObject.mockResolvedValueOnce(
+      new Response(MP4.slice(100, 200), {
+        status: 206,
+        headers: { 'content-range': 'bytes 100-199/1000', 'content-length': '100', 'content-type': 'application/octet-stream' },
+      })
+    );
+
     const response = await serve('GET', `${ID}.mp4`, { range: 'bytes=100-199' });
 
+    expect(mockGetObject).toHaveBeenCalledWith(`${ID}.mp4`, { method: 'GET', range: 'bytes=100-199' });
     expect(response.status).toBe(206);
     expect(response.headers.get('content-range')).toBe('bytes 100-199/1000');
     expect(response.headers.get('content-length')).toBe('100');
+    expect(response.headers.get('content-type')).toBe('video/mp4');
     expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4.subarray(100, 200));
   });
 
-  it('serves a suffix range', async () => {
-    const response = await serve('GET', `${ID}.mp4`, { range: 'bytes=-10' });
+  it('answers 416 with the Content-Range of the bucket and without its error body', async () => {
+    mockGetObject.mockResolvedValueOnce(
+      new Response('<Error>InvalidRange</Error>', { status: 416, headers: { 'content-range': 'bytes */1000', 'content-length': '27' } })
+    );
 
-    expect(response.status).toBe(206);
-    expect(response.headers.get('content-range')).toBe('bytes 990-999/1000');
-    expect(new Uint8Array(await response.arrayBuffer())).toEqual(MP4.subarray(990));
-  });
-
-  it('answers 416 for a range past the end', async () => {
     const response = await serve('GET', `${ID}.mp4`, { range: 'bytes=5000-' });
 
     expect(response.status).toBe(416);
     expect(response.headers.get('content-range')).toBe('bytes */1000');
+    expect(response.headers.get('content-length')).toBeNull();
+    expect(await response.text()).toBe('');
   });
 
   it('answers HEAD with the headers only', async () => {
     const response = await serve('HEAD', `${ID}.mp4`);
 
+    expect(mockGetObject).toHaveBeenCalledWith(`${ID}.mp4`, { method: 'HEAD', range: null });
     expect(response.status).toBe(200);
     expect(response.headers.get('content-length')).toBe('1000');
     expect(response.body).toBeNull();
@@ -304,5 +312,13 @@ describe('GET/HEAD /media/<id>.<ext>', () => {
 
   it.each([`${'Z'.repeat(22)}.mp4`, '..%2F..%2Fetc%2Fpasswd', `${ID}.mp4.part`, `${ID}.exe`])('answers 404 for %s', async (file) => {
     expect((await serve('GET', file)).status).toBe(404);
+  });
+
+  it('answers 502 when the bucket fails or cannot be reached', async () => {
+    mockGetObject.mockResolvedValueOnce(new Response('boom', { status: 500 }));
+    expect((await serve('GET', `${ID}.mp4`)).status).toBe(502);
+
+    mockGetObject.mockRejectedValueOnce(new Error('connect ECONNREFUSED'));
+    expect((await serve('GET', `${ID}.mp4`)).status).toBe(502);
   });
 });

@@ -1,16 +1,14 @@
-import { readdir, stat, unlink } from 'fs/promises';
-import path from 'path';
 import type { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { deleteMediaFiles, mediaDir, parseMediaFileName, type MediaFileRef } from './files';
+import { deleteMediaFiles, listMediaFiles, type MediaFileRef } from './files';
 
 /**
  * Periodic cleanup of the media store. Deletes uploads older than
  * MEDIA_RETENTION_DAYS (default 7) that no draft and no retryable publish history
  * entry (stored post with at least one failed destination) references, so drafts
- * and retries keep working for as long as they exist. Also removes files without a
- * `media` row (e.g. left behind by a failed account deletion) once they are as old,
- * and unfinished `.part` uploads after a day.
+ * and retries keep working for as long as they exist. Also removes objects in the
+ * bucket without a `media` row (e.g. left behind by a failed account deletion) once
+ * they are as old.
  *
  * Runs in the app process: started from src/instrumentation.ts every 6 hours.
  */
@@ -69,47 +67,30 @@ export async function cleanupMedia(pool: Pool, now = Date.now()): Promise<Cleanu
     }
   }
 
-  const orphansDeleted = await deleteOrphans(pool, now - days * DAY_MS, now - DAY_MS);
+  const orphansDeleted = await deleteOrphans(pool, now - days * DAY_MS);
   if (deleted > 0 || orphansDeleted > 0) {
     logger.info('Media cleanup finished', { retentionDays: days, deleted, orphansDeleted });
   }
   return { deleted, orphansDeleted };
 }
 
-/** Files on disk without a media row older than `cutoff`, and `.part` files older than `partCutoff`. */
-async function deleteOrphans(pool: Pool, cutoff: number, partCutoff: number): Promise<number> {
-  let names: string[];
-  try {
-    names = await readdir(mediaDir());
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return 0;
-    throw error;
-  }
-
-  const candidates: Array<{ name: string; ref: MediaFileRef | null }> = [];
-  for (const name of names) {
-    const ref = parseMediaFileName(name);
-    const isPart = name.endsWith('.part') && parseMediaFileName(name.slice(0, -'.part'.length)) !== null;
-    if (!ref && !isPart) continue; // never touch anything we did not write
-    const { mtimeMs } = await stat(path.join(mediaDir(), name)).catch(() => ({ mtimeMs: Infinity }));
-    if (mtimeMs < (isPart ? partCutoff : cutoff)) candidates.push({ name, ref });
-  }
+/** Objects in the bucket without a media row that were uploaded before `cutoff`. */
+async function deleteOrphans(pool: Pool, cutoff: number): Promise<number> {
+  const candidates = (await listMediaFiles()).filter(({ lastModified }) => lastModified < cutoff);
   if (candidates.length === 0) return 0;
 
-  const ids = candidates.flatMap(({ ref }) => (ref ? [ref.id] : []));
+  const ids = candidates.map(({ ref }) => ref.id);
   const { rows } = await pool.query<{ id: string }>('SELECT id FROM media WHERE id = ANY($1::text[])', [ids]);
   const known = new Set(rows.map((row) => row.id));
 
   let removed = 0;
-  for (const { name, ref } of candidates) {
-    if (ref && known.has(ref.id)) continue;
+  for (const { ref } of candidates) {
+    if (known.has(ref.id)) continue;
     try {
-      await unlink(path.join(mediaDir(), name));
+      await deleteMediaFiles([ref]);
       removed++;
     } catch (error) {
-      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-        logger.error('Could not delete orphaned media file', { name, error: error instanceof Error ? error.message : String(error) });
-      }
+      logger.error('Could not delete orphaned media file', { id: ref.id, error: error instanceof Error ? error.message : String(error) });
     }
   }
   return removed;

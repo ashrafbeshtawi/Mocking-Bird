@@ -1,21 +1,24 @@
-import { mkdtemp, readdir, readFile, rm, writeFile } from 'fs/promises';
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+
+import { existsSync } from 'fs';
 import os from 'os';
 import path from 'path';
 import {
   fetchMedia,
+  listMediaFiles,
   matchesSignature,
-  mediaFilePath,
+  mediaKey,
   mediaPublicUrl,
   MediaError,
   newMediaId,
   ownMediaFromUrl,
   parseMediaFileName,
-  parseRange,
   readOwnMedia,
   sniffMime,
   writeMediaFile,
 } from '@/lib/media/files';
 import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { clearBucket, storedBytes, storedKeys, storeObject } from '../helpers/memoryBucket';
 
 const ID = 'AbCdEfGhIjKlMnOp_rSt-v';
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 1]);
@@ -29,19 +32,17 @@ const streamOf = (...chunks: Uint8Array[]) =>
     },
   });
 
-let dir: string;
 const originalEnv = { ...process.env };
+const partFile = path.join(os.tmpdir(), `mockingbird-${ID}.jpg.part`);
 
-beforeEach(async () => {
-  dir = await mkdtemp(path.join(os.tmpdir(), 'mb-media-'));
-  process.env.MEDIA_DIR = dir;
+beforeEach(() => {
+  clearBucket();
   process.env.NEXTAUTH_URL = 'https://mb.example';
 });
 
-afterEach(async () => {
+afterEach(() => {
   process.env = { ...originalEnv };
   jest.restoreAllMocks();
-  await rm(dir, { recursive: true, force: true });
 });
 
 describe('media ids and file names', () => {
@@ -65,10 +66,17 @@ describe('media ids and file names', () => {
     expect(parseMediaFileName(name)).toBeNull();
   });
 
-  it('only builds paths inside MEDIA_DIR for valid references', () => {
-    expect(mediaFilePath({ id: ID, ext: 'jpg' })).toBe(path.join(dir, `${ID}.jpg`));
-    expect(() => mediaFilePath({ id: '../x', ext: 'jpg' })).toThrow('Invalid media file reference');
-    expect(() => mediaFilePath({ id: ID, ext: 'sh' })).toThrow('Invalid media file reference');
+  it('only builds bucket keys for valid references', () => {
+    expect(mediaKey({ id: ID, ext: 'jpg' })).toBe(`${ID}.jpg`);
+    expect(() => mediaKey({ id: '../x', ext: 'jpg' })).toThrow('Invalid media file reference');
+    expect(() => mediaKey({ id: ID, ext: 'sh' })).toThrow('Invalid media file reference');
+  });
+
+  it('lists only the media files in the bucket', async () => {
+    storeObject(`${ID}.jpg`, JPEG, 1000);
+    storeObject('README.txt', JPEG);
+
+    expect(await listMediaFiles()).toEqual([{ ref: { id: ID, ext: 'jpg' }, lastModified: 1000 }]);
   });
 });
 
@@ -91,23 +99,6 @@ describe('media URLs', () => {
   });
 });
 
-describe('parseRange', () => {
-  it.each([
-    [null, null],
-    ['bytes=0-99', { start: 0, end: 99 }],
-    ['bytes=100-', { start: 100, end: 999 }],
-    ['bytes=-100', { start: 900, end: 999 }],
-    ['bytes=900-5000', { start: 900, end: 999 }],
-    ['bytes=1000-', 'unsatisfiable'],
-    ['bytes=50-10', 'unsatisfiable'],
-    ['bytes=-0', 'unsatisfiable'],
-    ['bytes=0-1,5-6', null],
-    ['items=0-1', null],
-  ])('%s of 1000 bytes → %j', (header, expected) => {
-    expect(parseRange(header, 1000)).toEqual(expected);
-  });
-});
-
 describe('file signatures', () => {
   it('matches content to the declared type', () => {
     expect(matchesSignature(JPEG, 'image/jpeg')).toBe(true);
@@ -121,15 +112,16 @@ describe('file signatures', () => {
 });
 
 describe('writeMediaFile', () => {
-  it('streams the file to MEDIA_DIR and leaves no temporary file', async () => {
+  it('stores the file in the bucket and leaves no temporary file', async () => {
     const size = await writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(JPEG.subarray(0, 3), JPEG.subarray(3)), {
       mime: 'image/jpeg',
       maxBytes: 1000,
     });
 
     expect(size).toBe(JPEG.length);
-    expect(new Uint8Array(await readFile(path.join(dir, `${ID}.jpg`)))).toEqual(JPEG);
-    expect(await readdir(dir)).toEqual([`${ID}.jpg`]);
+    expect(storedBytes(`${ID}.jpg`)).toEqual(JPEG);
+    expect(storedKeys()).toEqual([`${ID}.jpg`]);
+    expect(existsSync(partFile)).toBe(false);
   });
 
   it('aborts with 413 once the stream passes the limit and keeps nothing', async () => {
@@ -137,7 +129,8 @@ describe('writeMediaFile', () => {
 
     await expect(write).rejects.toEqual(expect.objectContaining({ status: 413 }));
     await expect(write).rejects.toBeInstanceOf(MediaError);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
+    expect(existsSync(partFile)).toBe(false);
   });
 
   it('rejects content that does not match the type with 415', async () => {
@@ -146,7 +139,7 @@ describe('writeMediaFile', () => {
     await expect(
       writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(html), { mime: 'image/jpeg', maxBytes: 1000 })
     ).rejects.toEqual(expect.objectContaining({ status: 415 }));
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
   });
 
   it('rejects an empty body', async () => {
@@ -157,11 +150,11 @@ describe('writeMediaFile', () => {
 });
 
 describe('reading our own media', () => {
-  beforeEach(async () => {
-    await writeFile(path.join(dir, `${ID}.jpg`), JPEG);
+  beforeEach(() => {
+    storeObject(`${ID}.jpg`, JPEG);
   });
 
-  it('reads our media from disk and fetches everything else', async () => {
+  it('reads our media from the bucket and fetches everything else', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response('remote'));
 
     const own = await fetchMedia(`https://mb.example/media/${ID}.jpg`);
@@ -182,7 +175,7 @@ describe('reading our own media', () => {
     expect(await readOwnMedia('https://res.cloudinary.com/demo/old.jpg')).toBeNull();
   });
 
-  it('gives Facebook and X our files from disk, with their real type', async () => {
+  it('gives Facebook and X our files from the bucket, with their real type', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     jest.spyOn(console, 'log').mockImplementation(() => {});
 

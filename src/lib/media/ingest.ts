@@ -6,8 +6,8 @@ import {
   MediaError,
   THUMBNAIL_MAX_BYTES,
   THUMBNAIL_MIME,
+  getMediaObject,
   maxBytesFor,
-  mediaReadStream,
   mediaTypeForMime,
   ownMediaFromUrl,
   sniffMime,
@@ -153,7 +153,12 @@ async function storeUrl(userId: number, url: string, options: { thumbnail?: bool
     if (existing.userId === userId) return existing;
     // Another user's file goes when they delete their account, so this user gets a copy
     // (its known size, so the copy reserves only that much of the user's quota)
-    return saveMedia(userId, mediaReadStream(own), {
+    const original = await getMediaObject(own);
+    if (!original.ok || !original.body) {
+      await original.body?.cancel();
+      throw new Error('this media file no longer exists');
+    }
+    return saveMedia(userId, original.body, {
       mime: existing.mime,
       maxBytes: Number.MAX_SAFE_INTEGER,
       declaredSize: existing.size,

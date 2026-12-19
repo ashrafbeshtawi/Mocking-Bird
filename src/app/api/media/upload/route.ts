@@ -9,9 +9,9 @@ const logger = createLogger('MediaUploadAPI');
 const MB = 1024 * 1024;
 
 /**
- * POST /api/media/upload — stores one file on our server.
+ * POST /api/media/upload — stores one file in our media bucket.
  *
- * The body is the raw file (not multipart), streamed to disk as it arrives; its
+ * The body is the raw file (not multipart), checked as it streams in; its
  * Content-Type is the file's type and `X-File-Name` (URI-encoded) its name.
  * `?kind=thumbnail` uploads a video's custom thumbnail (JPEG, max 2 MB).
  *

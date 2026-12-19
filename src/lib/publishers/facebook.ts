@@ -157,7 +157,7 @@ export class FacebookPublisher {
       await retryThumbnail(
         async () => {
           try {
-            // Our own thumbnails are read from disk; older (Cloudinary) ones are downloaded
+            // Our own thumbnails are read from the media bucket; older (Cloudinary) ones are downloaded
             const image = (await readOwnMedia(thumbnailUrl))?.buffer ??
               Buffer.from((await axios.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' })).data);
             const formData = new FormData();

@@ -1,54 +1,69 @@
-import {
-  mediaFileSize,
-  mediaReadStream,
-  mediaTypeForExt,
-  parseMediaFileName,
-  parseRange,
-  type MediaFileRef,
-} from '@/lib/media/files';
+import { createLogger } from '@/lib/logger';
+import { getMediaObject, mediaTypeForExt, parseMediaFileName } from '@/lib/media/files';
 
 /**
  * GET/HEAD /media/<id>.<ext> — serves an uploaded file to anyone (the platforms
- * fetch it without a session; the random id is what keeps it private). Supports
- * single HTTP byte ranges, which Instagram, YouTube and TikTok use for videos.
+ * fetch it without a session; the random id is what keeps it private). The file
+ * comes from the bucket over the internal network; the bucket itself is not
+ * reachable from outside. A Range header goes to the bucket as it is, which
+ * answers single ranges with 206 or 416 (Instagram, YouTube and TikTok fetch
+ * videos by range).
  * The middleware does not run here: its matcher skips paths with a dot.
  */
 
+const logger = createLogger('MediaFiles');
+
 type Params = { params: Promise<{ file: string }> };
 
-const notFound = () => new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/plain' } });
+const plain = (status: number, text: string) => new Response(text, { status, headers: { 'Content-Type': 'text/plain' } });
 
-async function serve(req: Request, { params }: Params, withBody: boolean): Promise<Response> {
-  const ref: MediaFileRef | null = parseMediaFileName((await params).file);
-  if (!ref) return notFound();
-  const size = await mediaFileSize(ref);
-  if (size === null) return notFound();
+async function serve(req: Request, { params }: Params, method: 'GET' | 'HEAD'): Promise<Response> {
+  const file = (await params).file;
+  const ref = parseMediaFileName(file);
+  if (!ref) return plain(404, 'Not found');
 
-  const headers: Record<string, string> = {
+  let stored: Response;
+  try {
+    stored = await getMediaObject(ref, { method, range: req.headers.get('range') });
+  } catch (error) {
+    logger.error('Media storage unreachable', { file, error: error instanceof Error ? error.message : String(error) });
+    return plain(502, 'Media storage unavailable');
+  }
+  if (stored.status !== 200 && stored.status !== 206) {
+    await stored.body?.cancel();
+  }
+
+  const headers = new Headers({
     'Content-Type': mediaTypeForExt(ref.ext)!.mime,
     'Accept-Ranges': 'bytes',
     // A file never changes under its id (it is only ever deleted)
     'Cache-Control': 'public, max-age=86400, immutable',
     'X-Content-Type-Options': 'nosniff',
-  };
-
-  const range = parseRange(req.headers.get('range'), size);
-  if (range === 'unsatisfiable') {
-    return new Response(null, { status: 416, headers: { ...headers, 'Content-Range': `bytes */${size}` } });
+  });
+  switch (stored.status) {
+    case 200:
+    case 206:
+      for (const name of ['Content-Length', 'Content-Range', 'ETag', 'Last-Modified']) {
+        const value = stored.headers.get(name);
+        if (value) headers.set(name, value);
+      }
+      return new Response(method === 'GET' ? stored.body : null, { status: stored.status, headers });
+    case 416:
+      // The bucket's error body is dropped, so only its Content-Range is kept
+      headers.set('Content-Range', stored.headers.get('Content-Range') ?? '');
+      return new Response(null, { status: 416, headers });
+    case 404:
+      return plain(404, 'Not found');
+    default:
+      logger.error('Unexpected answer from media storage', { file, status: stored.status });
+      return plain(502, 'Media storage unavailable');
   }
-  if (range) {
-    headers['Content-Range'] = `bytes ${range.start}-${range.end}/${size}`;
-    headers['Content-Length'] = String(range.end - range.start + 1);
-    return new Response(withBody ? mediaReadStream(ref, range) : null, { status: 206, headers });
-  }
-  headers['Content-Length'] = String(size);
-  return new Response(withBody && size > 0 ? mediaReadStream(ref) : null, { status: 200, headers });
 }
 
 export function GET(req: Request, context: Params) {
-  return serve(req, context, true);
+  return serve(req, context, 'GET');
 }
 
 export function HEAD(req: Request, context: Params) {
-  return serve(req, context, false);
+  return serve(req, context, 'HEAD');
 }

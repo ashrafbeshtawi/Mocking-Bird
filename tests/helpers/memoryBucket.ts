@@ -1,0 +1,44 @@
+import { readFile } from 'fs/promises';
+
+/**
+ * In-memory stand-in for src/lib/media/bucket.ts in unit tests:
+ *
+ *   jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+ *
+ * Range requests are not modelled; the real bucket's ranges are covered by the
+ * functional tests against Garage.
+ */
+
+interface StoredObject {
+  bytes: Uint8Array;
+  mime: string;
+  lastModified: number;
+}
+
+const objects = new Map<string, StoredObject>();
+
+export const storedKeys = (): string[] => [...objects.keys()].sort();
+export const storedBytes = (key: string): Uint8Array | undefined => objects.get(key)?.bytes;
+export const clearBucket = () => objects.clear();
+
+export function storeObject(key: string, bytes: Uint8Array, lastModified = Date.now(), mime = 'application/octet-stream') {
+  objects.set(key, { bytes, mime, lastModified });
+}
+
+export const memoryBucket = () => ({
+  putObject: jest.fn(async (key: string, filePath: string, mime: string) => {
+    storeObject(key, new Uint8Array(await readFile(filePath)), Date.now(), mime);
+  }),
+  getObject: jest.fn(async (key: string, { method = 'GET' }: { method?: 'GET' | 'HEAD' } = {}) => {
+    const object = objects.get(key);
+    if (!object) return new Response('NoSuchKey', { status: 404 });
+    return new Response(method === 'HEAD' ? null : object.bytes.slice(), {
+      status: 200,
+      headers: { 'content-length': String(object.bytes.length), 'content-type': object.mime },
+    });
+  }),
+  deleteObject: jest.fn(async (key: string) => {
+    objects.delete(key);
+  }),
+  listObjects: jest.fn(async () => [...objects].map(([key, { lastModified }]) => ({ key, lastModified }))),
+});

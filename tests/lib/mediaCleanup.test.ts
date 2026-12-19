@@ -1,34 +1,26 @@
-import { mkdtemp, readdir, rm, utimes, writeFile } from 'fs/promises';
-import os from 'os';
-import path from 'path';
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+
 import type { Pool } from 'pg';
 import { cleanupMedia, retentionDays } from '@/lib/media/cleanup';
+import { clearBucket, storedKeys, storeObject } from '../helpers/memoryBucket';
 
 const DAY = 24 * 60 * 60 * 1000;
 const id = (c: string) => c.repeat(22);
 
-let dir: string;
 let query: jest.Mock;
 const originalEnv = { ...process.env };
 
-const touch = async (name: string, ageMs: number) => {
-  const file = path.join(dir, name);
-  await writeFile(file, 'x');
-  const time = new Date(Date.now() - ageMs);
-  await utimes(file, time, time);
-};
+const store = (key: string, ageMs: number) => storeObject(key, new Uint8Array([1]), Date.now() - ageMs);
 
-beforeEach(async () => {
-  dir = await mkdtemp(path.join(os.tmpdir(), 'mb-media-cleanup-'));
-  process.env.MEDIA_DIR = dir;
+beforeEach(() => {
+  clearBucket();
   query = jest.fn();
   jest.spyOn(console, 'log').mockImplementation(() => {});
 });
 
-afterEach(async () => {
+afterEach(() => {
   process.env = { ...originalEnv };
   jest.restoreAllMocks();
-  await rm(dir, { recursive: true, force: true });
 });
 
 describe('retentionDays', () => {
@@ -44,8 +36,8 @@ describe('retentionDays', () => {
 
 describe('cleanupMedia', () => {
   it('deletes old media no draft or retryable history entry references', async () => {
-    await touch(`${id('A')}.jpg`, 30 * DAY);
-    await touch(`${id('B')}.mp4`, 30 * DAY);
+    store(`${id('A')}.jpg`, 30 * DAY);
+    store(`${id('B')}.mp4`, 30 * DAY);
     query
       .mockResolvedValueOnce({ rows: [{ id: id('A'), ext: 'jpg' }] }) // unreferenced and old
       .mockResolvedValueOnce({ rowCount: 1 }) // DELETE A
@@ -54,7 +46,7 @@ describe('cleanupMedia', () => {
     const result = await cleanupMedia({ query } as unknown as Pool);
 
     expect(result).toEqual({ deleted: 1, orphansDeleted: 0 });
-    expect(await readdir(dir)).toEqual([`${id('B')}.mp4`]);
+    expect(storedKeys()).toEqual([`${id('B')}.mp4`]);
     const [sql, params] = query.mock.calls[0];
     expect(params).toEqual([7]);
     // Referenced by a draft, or by a stored post with a failed destination (retry)
@@ -65,22 +57,21 @@ describe('cleanupMedia', () => {
     expect(query).toHaveBeenCalledWith('DELETE FROM media WHERE id = $1', [id('A')]);
   });
 
-  it('removes old files without a record and stale partial uploads, and nothing else', async () => {
-    await touch(`${id('C')}.jpg`, 30 * DAY); // orphan, old → deleted
-    await touch(`${id('D')}.jpg`, 1 * DAY); // orphan, recent → kept
-    await touch(`${id('E')}.mp4.part`, 2 * DAY); // abandoned upload → deleted
-    await touch(`${id('F')}.mp4.part`, 60_000); // upload in progress → kept
-    await touch('README.txt', 365 * DAY); // not ours → kept
-    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [] });
+  it('removes old objects without a record, and nothing else', async () => {
+    store(`${id('C')}.jpg`, 30 * DAY); // orphan, old → deleted
+    store(`${id('D')}.jpg`, 1 * DAY); // orphan, recent → kept
+    store(`${id('E')}.mp4`, 30 * DAY); // old, still has its record → kept
+    store('README.txt', 365 * DAY); // not ours → kept
+    query.mockResolvedValueOnce({ rows: [] }).mockResolvedValueOnce({ rows: [{ id: id('E') }] });
 
     const result = await cleanupMedia({ query } as unknown as Pool);
 
-    expect(result).toEqual({ deleted: 0, orphansDeleted: 2 });
-    expect((await readdir(dir)).sort()).toEqual([`${id('D')}.jpg`, `${id('F')}.mp4.part`, 'README.txt'].sort());
+    expect(result).toEqual({ deleted: 0, orphansDeleted: 1 });
+    expect(storedKeys()).toEqual([`${id('D')}.jpg`, `${id('E')}.mp4`, 'README.txt']);
+    expect(query).toHaveBeenLastCalledWith('SELECT id FROM media WHERE id = ANY($1::text[])', [[id('C'), id('E')]]);
   });
 
-  it('copes with a media directory that does not exist yet', async () => {
-    process.env.MEDIA_DIR = path.join(dir, 'missing');
+  it('copes with an empty bucket', async () => {
     query.mockResolvedValueOnce({ rows: [] });
 
     await expect(cleanupMedia({ query } as unknown as Pool)).resolves.toEqual({ deleted: 0, orphansDeleted: 0 });

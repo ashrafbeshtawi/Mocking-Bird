@@ -139,7 +139,7 @@ export class YouTubePublisher {
     const video = videos[0];
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream it from disk if large videos exhaust RAM.
+    // ponytail: buffers the whole video in memory; stream it from the bucket if large videos exhaust RAM.
     const download = await fetchMedia(video.publicUrl);
     if (!download.ok) throw new Error(`Could not download video ${video.publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/*';

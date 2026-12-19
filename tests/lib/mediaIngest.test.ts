@@ -7,12 +7,12 @@ jest.mock('dns/promises', () => ({
   lookup: jest.fn(),
 }));
 
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+
 import { lookup } from 'dns/promises';
-import { mkdtemp, readdir, rm, writeFile } from 'fs/promises';
-import os from 'os';
-import path from 'path';
 import pool from '@/lib/db';
 import { ingestRemoteDraftMedia, isBlockedAddress } from '@/lib/media/ingest';
+import { clearBucket, storedKeys, storeObject } from '../helpers/memoryBucket';
 
 const mockQuery = pool.query as jest.Mock;
 const mockLookup = lookup as unknown as jest.Mock;
@@ -20,14 +20,12 @@ const mockLookup = lookup as unknown as jest.Mock;
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 1]);
 const MP4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0]);
 
-let dir: string;
 let fetchMock: jest.SpyInstance;
 const originalEnv = { ...process.env };
 
-beforeEach(async () => {
+beforeEach(() => {
   jest.clearAllMocks();
-  dir = await mkdtemp(path.join(os.tmpdir(), 'mb-media-ingest-'));
-  process.env.MEDIA_DIR = dir;
+  clearBucket();
   process.env.NEXTAUTH_URL = 'https://mb.example';
   mockQuery.mockResolvedValue({ rows: [], rowCount: 1 });
   mockLookup.mockResolvedValue([{ address: '93.184.216.34', family: 4 }]);
@@ -43,10 +41,9 @@ beforeEach(async () => {
   jest.spyOn(console, 'error').mockImplementation(() => {});
 });
 
-afterEach(async () => {
+afterEach(() => {
   process.env = { ...originalEnv };
   jest.restoreAllMocks();
-  await rm(dir, { recursive: true, force: true });
 });
 
 describe('isBlockedAddress', () => {
@@ -72,7 +69,7 @@ describe('ingestRemoteDraftMedia', () => {
     for (const m of media) {
       expect(m.publicUrl).toBe(`https://mb.example/media/${m.publicId}.${m.format}`);
     }
-    expect((await readdir(dir)).sort()).toEqual(media.map((m) => `${m.publicId}.${m.format}`).sort());
+    expect(storedKeys()).toEqual(media.map((m) => `${m.publicId}.${m.format}`).sort());
     expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.arrayContaining([7]));
   });
 
@@ -100,7 +97,7 @@ describe('ingestRemoteDraftMedia', () => {
     await expect(ingestRemoteDraftMedia(7, ['file:///etc/passwd'])).rejects.toThrow('only http and https URLs');
 
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['https://cdn.example/redirect']);
-    expect(await readdir(dir)).toEqual([]);
+    expect(storedKeys()).toEqual([]);
   });
 
   it('refuses anything that is not an image or video', async () => {
@@ -110,18 +107,18 @@ describe('ingestRemoteDraftMedia', () => {
 
   it("reuses the user's own media URL without copying, and copies another user's", async () => {
     const ID = 'AbCdEfGhIjKlMnOpQrStUv';
-    await writeFile(path.join(dir, `${ID}.jpg`), JPEG);
+    storeObject(`${ID}.jpg`, JPEG);
     const row = { id: ID, ext: 'jpg', mime: 'image/jpeg', size: String(JPEG.length) };
 
     mockQuery.mockResolvedValueOnce({ rows: [{ ...row, user_id: 7 }] });
     const [own] = await ingestRemoteDraftMedia(7, [`https://mb.example/media/${ID}.jpg`]);
     expect(own.publicUrl).toBe(`https://mb.example/media/${ID}.jpg`);
-    expect(await readdir(dir)).toEqual([`${ID}.jpg`]);
+    expect(storedKeys()).toEqual([`${ID}.jpg`]);
 
     mockQuery.mockResolvedValueOnce({ rows: [{ ...row, user_id: 99 }] });
     const [copy] = await ingestRemoteDraftMedia(7, [`https://mb.example/media/${ID}.jpg`]);
     expect(copy.publicId).not.toBe(ID);
-    expect(await readdir(dir)).toHaveLength(2);
+    expect(storedKeys()).toHaveLength(2);
 
     expect(fetchMock).not.toHaveBeenCalled();
   });

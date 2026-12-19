@@ -1,19 +1,15 @@
 import { randomBytes } from 'crypto';
-import { createReadStream } from 'fs';
-import { mkdir, open, readFile, rename, stat, unlink } from 'fs/promises';
+import { open, unlink } from 'fs/promises';
+import os from 'os';
 import path from 'path';
-import { Readable } from 'stream';
+import { deleteObject, getObject, listObjects, putObject } from './bucket';
 
 /**
- * Uploaded media lives on our own server: one file per upload in MEDIA_DIR, named
- * `<id>.<ext>` with a random, unguessable id, and served publicly at /media/<id>.<ext>.
- * This module only touches the file system (no database), so publishers can use it.
+ * Uploaded media lives in our own S3 bucket (bucket.ts): one object per upload,
+ * named `<id>.<ext>` with a random, unguessable id, and served publicly by this
+ * app at /media/<id>.<ext>. This module only touches the bucket (no database),
+ * so publishers can use it.
  */
-
-/** Directory the media volume is mounted at. */
-export function mediaDir(): string {
-  return process.env.MEDIA_DIR || '/data/media';
-}
 
 /** URL path prefix media is served under (src/app/media/[file]/route.ts). */
 export const MEDIA_PATH_PREFIX = '/media/';
@@ -87,15 +83,12 @@ export function parseMediaFileName(name: string): MediaFileRef | null {
   return { id: match[1], ext: match[2] };
 }
 
-/**
- * Absolute path of a media file. Only validated ids and known extensions get here,
- * so the result can never point outside MEDIA_DIR.
- */
-export function mediaFilePath({ id, ext }: MediaFileRef): string {
+/** Bucket key of a media file. Only validated ids and known extensions get here. */
+export function mediaKey({ id, ext }: MediaFileRef): string {
   if (!ID_PATTERN.test(id) || !mediaTypeForExt(ext)) {
     throw new Error('Invalid media file reference');
   }
-  return path.join(mediaDir(), `${id}.${ext}`);
+  return `${id}.${ext}`;
 }
 
 /** Public base URL of the app (NEXTAUTH_URL), falling back to the request's origin. */
@@ -136,63 +129,53 @@ export function ownMediaFromUrl(url: string): MediaFileRef | null {
 
 export const isOwnMediaUrl = (url: string): boolean => ownMediaFromUrl(url) !== null;
 
-/** Size of a stored file, or null when it does not exist. */
-export async function mediaFileSize(ref: MediaFileRef): Promise<number | null> {
-  try {
-    const info = await stat(mediaFilePath(ref));
-    return info.isFile() ? info.size : null;
-  } catch {
-    return null;
-  }
+/**
+ * The bucket's answer for a stored file: 200 with the bytes, 206 or 416 for a
+ * Range header, 404 when it is gone. The caller reads or cancels the body.
+ */
+export function getMediaObject(
+  ref: MediaFileRef,
+  options: { method?: 'GET' | 'HEAD'; range?: string | null } = {}
+): Promise<Response> {
+  return getObject(mediaKey(ref), options);
 }
 
-/** Streams (part of) a stored file; `end` is inclusive like in HTTP ranges. */
-export function mediaReadStream(ref: MediaFileRef, range?: { start: number; end: number }): ReadableStream<Uint8Array> {
-  const stream = createReadStream(mediaFilePath(ref), range);
-  return Readable.toWeb(stream) as ReadableStream<Uint8Array>;
-}
-
-/** The bytes of one of our media URLs, read from disk; null for any other URL. */
+/** The bytes of one of our media URLs, read from the bucket; null for any other URL. */
 export async function readOwnMedia(url: string): Promise<{ buffer: Buffer; mime: string } | null> {
   const ref = ownMediaFromUrl(url);
   if (!ref) return null;
-  const buffer = await readFile(mediaFilePath(ref));
-  return { buffer, mime: mediaTypeForExt(ref.ext)!.mime };
+  const response = await getMediaObject(ref);
+  if (!response.ok) {
+    await response.body?.cancel();
+    throw new Error(`Media file ${mediaKey(ref)} could not be read (${response.status})`);
+  }
+  return { buffer: Buffer.from(await response.arrayBuffer()), mime: mediaTypeForExt(ref.ext)!.mime };
 }
 
 /**
- * Like fetch(url), but our own media is read from disk instead of being downloaded
- * from ourselves. Old Cloudinary (and any other) URLs are fetched as before.
+ * Like fetch(url), but our own media is read from the bucket instead of being
+ * downloaded from our public URL. Old Cloudinary (and any other) URLs are fetched as before.
  */
 export async function fetchMedia(url: string): Promise<Response> {
   const ref = ownMediaFromUrl(url);
   if (!ref) return fetch(url);
-  const size = await mediaFileSize(ref);
-  if (size === null) return new Response(null, { status: 404, statusText: 'Not Found' });
-  return new Response(mediaReadStream(ref), {
-    status: 200,
-    headers: { 'content-type': mediaTypeForExt(ref.ext)!.mime, 'content-length': String(size) },
-  });
+  const response = await getMediaObject(ref);
+  if (!response.ok) {
+    await response.body?.cancel();
+    return new Response(null, { status: response.status, statusText: response.statusText });
+  }
+  const headers = new Headers({ 'content-type': mediaTypeForExt(ref.ext)!.mime });
+  const length = response.headers.get('content-length');
+  if (length) headers.set('content-length', length);
+  return new Response(response.body, { status: 200, headers });
 }
 
-/**
- * The byte range an HTTP Range header asks for: a range (end inclusive),
- * 'unsatisfiable' (answer 416), or null to send the whole file.
- */
-export function parseRange(header: string | null, size: number): { start: number; end: number } | 'unsatisfiable' | null {
-  if (!header) return null;
-  const match = /^bytes=(\d*)-(\d*)$/.exec(header.trim());
-  // Multiple ranges or other units: answering with the whole file is allowed
-  if (!match || (match[1] === '' && match[2] === '')) return null;
-  if (match[1] === '') {
-    const suffix = Number(match[2]);
-    if (suffix === 0 || size === 0) return 'unsatisfiable';
-    return { start: Math.max(size - suffix, 0), end: size - 1 };
-  }
-  const start = Number(match[1]);
-  const end = match[2] === '' ? size - 1 : Math.min(Number(match[2]), size - 1);
-  if (start >= size || start > end) return 'unsatisfiable';
-  return { start, end };
+/** Every media file in the bucket with its upload time; objects we did not write are left out. */
+export async function listMediaFiles(): Promise<Array<{ ref: MediaFileRef; lastModified: number }>> {
+  return (await listObjects()).flatMap(({ key, lastModified }) => {
+    const ref = parseMediaFileName(key);
+    return ref ? [{ ref, lastModified }] : [];
+  });
 }
 
 /** An upload that cannot be stored; `status` is the HTTP status to answer with. */
@@ -242,23 +225,24 @@ export function sniffMime(head: Uint8Array): string | undefined {
 const SIGNATURE_BYTES = 12;
 
 /**
- * Writes a stream to `<id>.<ext>` in MEDIA_DIR: first to a temporary `.part` file,
- * renamed once complete, so a half-written upload is never served. Aborts with a
- * 413 MediaError as soon as the stream passes `maxBytes`, and with a 415 when the
- * content does not match `mime`. Returns the size in bytes. `tooLargeMessage`
- * replaces the 413 message when the limit is not the per-file one.
+ * Stores a stream as `<id>.<ext>` in the bucket. The stream goes to a temporary
+ * file first and only reaches the bucket once it is complete and checked, so a
+ * refused or half-sent upload never gets there. Aborts with a 413 MediaError as
+ * soon as the stream passes `maxBytes`, and with a 415 when the content does not
+ * match `mime`. Returns the size in bytes. `tooLargeMessage` replaces the 413
+ * message when the limit is not the per-file one.
  */
 export async function writeMediaFile(
   ref: MediaFileRef,
   body: ReadableStream<Uint8Array>,
   { mime, maxBytes, tooLargeMessage }: { mime: string; maxBytes: number; tooLargeMessage?: string }
 ): Promise<number> {
-  const finalPath = mediaFilePath(ref);
-  const partPath = `${finalPath}.part`;
-  await mkdir(mediaDir(), { recursive: true });
+  const key = mediaKey(ref);
+  // ponytail: staged on local disk so size and type are checked before upload; stream to S3 multipart if disk I/O matters
+  const partPath = path.join(os.tmpdir(), `mockingbird-${key}.part`);
 
   // A file handle rather than a write stream: it is open before the first byte and
-  // closed before the `.part` file is removed on error, so nothing is left behind.
+  // closed before the `.part` file is removed, so nothing is left behind.
   const out = await open(partPath, 'wx');
   let isClosed = false;
   const close = async () => {
@@ -294,25 +278,18 @@ export async function writeMediaFile(
       throw new MediaError(`The file content is not a valid ${mime} file.`, 415);
     }
     await close();
-    await rename(partPath, finalPath);
+    await putObject(key, partPath, mime);
     return size;
   } catch (error) {
     reader.cancel().catch(() => {});
+    throw error;
+  } finally {
     await close().catch(() => {});
     await unlink(partPath).catch(() => {});
-    throw error;
   }
 }
 
 /** Deletes stored files; a file that is already gone is fine. */
 export async function deleteMediaFiles(refs: MediaFileRef[]): Promise<void> {
-  await Promise.all(
-    refs.map(async (ref) => {
-      try {
-        await unlink(mediaFilePath(ref));
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
-      }
-    })
-  );
+  await Promise.all(refs.map((ref) => deleteObject(mediaKey(ref))));
 }

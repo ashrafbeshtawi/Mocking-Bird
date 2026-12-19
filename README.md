@@ -97,18 +97,23 @@ The container runs pending SQL migrations from `migrations/` on startup (tracked
 
 ```bash
 docker build -t mockingbird .
-docker run --rm -p 3000:3000 --env-file .env -v mockingbird-media:/data/media mockingbird
+docker run --rm -p 3000:3000 --env-file .env mockingbird
 ```
 
 ### Media storage
 
-Uploaded images and videos are stored by the app itself, not by an external service:
+Uploaded images and videos are stored by the app itself in an S3 bucket (Garage, self-hosted), not by an external service. Nobody reaches the bucket directly: uploads and downloads go through the app.
 
-- The browser streams each file to `POST /api/media/upload` (signed in; type, content and size checked on the server, `MEDIA_MAX_IMAGE_MB` / `MEDIA_MAX_VIDEO_MB`). Each user may have at most `MEDIA_MAX_USER_MB` (default 2048) stored at once, MCP downloads included, and uploads still in progress count with what they may still write (their declared size, else their per-file limit); an upload that would go over it gets 413, so one account cannot fill the host disk. It is saved in `MEDIA_DIR` (`/data/media` in the image; mount a volume there) under a random 22-character id.
-- `GET /media/<id>.<ext>` serves it without a session, with HTTP Range support, so the platforms can fetch it from `NEXTAUTH_URL`. TikTok pulls videos and photo posts from there (`PULL_FROM_URL`); the URL prefix `<NEXTAUTH_URL>/media/` must be verified in the TikTok developer portal.
-- Facebook, X, LinkedIn and YouTube read the file from disk instead of downloading it. MCP drafts with media URLs are downloaded into the same store.
-- Every 6 hours the app deletes files older than `MEDIA_RETENTION_DAYS` (default 7) that no draft and no retryable publish history entry uses. Deleting an account deletes the user's files.
-- One volume means one app instance. The volume is not backed up: files are short-lived by design.
+```
+ browser ──POST /api/media/upload──▶ app ──S3 (internal network)──▶ Garage bucket
+ platforms ◀──GET /media/<id>.<ext>── app ◀─────────────────────────┘
+```
+
+- The browser streams each file to `POST /api/media/upload` (signed in; type, content and size checked on the server, `MEDIA_MAX_IMAGE_MB` / `MEDIA_MAX_VIDEO_MB`). Each user may have at most `MEDIA_MAX_USER_MB` (default 2048) stored at once, MCP downloads included, and uploads still in progress count with what they may still write (their declared size, else their per-file limit); an upload that would go over it gets 413, so one account cannot fill the host disk. The file is checked in a temporary file first and only then stored in the bucket (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) under a random 22-character id.
+- `GET /media/<id>.<ext>` serves it from the bucket without a session, with HTTP Range support, so the platforms can fetch it from `NEXTAUTH_URL`. TikTok pulls videos and photo posts from there (`PULL_FROM_URL`); the URL prefix `<NEXTAUTH_URL>/media/` must be verified in the TikTok developer portal.
+- Facebook, X, LinkedIn and YouTube read the file from the bucket instead of downloading it from the public URL. MCP drafts with media URLs are downloaded into the same store.
+- Every 6 hours the app deletes files older than `MEDIA_RETENTION_DAYS` (default 7) that no draft and no retryable publish history entry uses, and objects without a record. Deleting an account deletes the user's files. The bucket itself has no expiry rule, because drafts keep their files for as long as they exist.
+- The quota reservations live in memory, so run one app instance. The bucket is not backed up: files are short-lived by design.
 - Drafts and history from before the media store can still hold `res.cloudinary.com` URLs; they keep working until they age out. `CLOUDINARY_URL` is optional and only used to delete those files when an account is deleted.
 
 ## 🧪 Tests

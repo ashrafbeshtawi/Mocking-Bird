@@ -1,7 +1,7 @@
 import { authedFetch, db, fetchPage } from './helpers';
 
-// The production image stores uploads in /data/media (MEDIA_DIR default), a
-// directory the Dockerfile creates for the non-root app user.
+// The production image stores uploads in the Garage bucket of compose.yaml and
+// serves them from there, ranges included.
 
 // A PNG signature followed by filler: enough for the content check.
 const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, ...Array.from({ length: 56 }, (_, i) => i)]);
@@ -60,6 +60,18 @@ describe('media store', () => {
     expect(part.status).toBe(206);
     expect(part.headers.get('content-range')).toBe(`bytes 0-7/${png.byteLength}`);
     expect(new Uint8Array(await part.arrayBuffer())).toEqual(png.subarray(0, 8));
+
+    const tail = await fetchPage(pathname, { headers: { range: 'bytes=-4' } });
+    expect(tail.status).toBe(206);
+    expect(new Uint8Array(await tail.arrayBuffer())).toEqual(png.subarray(-4));
+
+    const past = await fetchPage(pathname, { headers: { range: 'bytes=1000-' } });
+    expect(past.status).toBe(416);
+    expect(past.headers.get('content-range')).toBe(`bytes */${png.byteLength}`);
+
+    const head = await fetchPage(pathname, { method: 'HEAD' });
+    expect(head.status).toBe(200);
+    expect(head.headers.get('content-length')).toBe(String(png.byteLength));
   });
 
   it('answers 404 for unknown files', async () => {
