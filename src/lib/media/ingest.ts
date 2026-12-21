@@ -5,9 +5,9 @@ import type { DraftMedia } from '@/lib/drafts';
 import {
   MediaError,
   getMediaObject,
-  maxBytesFor,
-  mediaTypeForMime,
-  ownMediaFromUrl,
+  getMaxBytes,
+  findMediaTypeByMime,
+  parseOwnMediaUrl,
   sniffMime,
 } from './files';
 import { findMedia, saveMedia, type StoredMedia } from './store';
@@ -118,9 +118,9 @@ async function downloadIntoStore(
   const reader = response.body.getReader();
   const first = await reader.read();
   const head = first.done ? new Uint8Array(0) : first.value;
-  const declared = mediaTypeForMime(response.headers.get('content-type') ?? '');
+  const declared = findMediaTypeByMime(response.headers.get('content-type') ?? '');
   const mime = declared?.mime ?? sniffMime(head);
-  const type = mime ? mediaTypeForMime(mime) : undefined;
+  const type = mime ? findMediaTypeByMime(mime) : undefined;
   if (!type) {
     await reader.cancel();
     throw new Error('not a supported image or video (JPEG, PNG, WebP, GIF, MP4, MOV, WebM)');
@@ -129,7 +129,7 @@ async function downloadIntoStore(
     await reader.cancel();
     throw new Error('thumbnails must be JPEG images');
   }
-  const maxBytes = thumbnail ? THUMBNAIL_MAX_BYTES : maxBytesFor(type.resourceType);
+  const maxBytes = thumbnail ? THUMBNAIL_MAX_BYTES : getMaxBytes(type.resourceType);
   const declaredSize = Number(response.headers.get('content-length'));
   if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
     await reader.cancel();
@@ -147,7 +147,7 @@ async function downloadIntoStore(
  * else is downloaded.
  */
 async function storeUrl(userId: number, url: string, options: { thumbnail?: boolean } = {}): Promise<StoredMedia> {
-  const own = ownMediaFromUrl(url);
+  const own = parseOwnMediaUrl(url);
   if (own) {
     const existing = await findMedia(own);
     if (!existing) throw new Error('this media file no longer exists');
@@ -172,7 +172,7 @@ async function storeUrl(userId: number, url: string, options: { thumbnail?: bool
 /** A remote media URL, or a video URL with the URL of its custom thumbnail. */
 export type RemoteMediaItem = string | { url: string; thumbnail_url?: string };
 
-const messageOf = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
+const getErrorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
 
 /**
  * Stores the media of a draft written over MCP and returns the draft media.
@@ -187,8 +187,8 @@ export async function ingestRemoteDraftMedia(userId: number, items: RemoteMediaI
       try {
         media = await storeUrl(userId, url);
       } catch (error) {
-        logger.error('Remote media ingestion failed', { url, error: messageOf(error) });
-        throw new Error(`Could not ingest media URL "${url}": ${messageOf(error)}`);
+        logger.error('Remote media ingestion failed', { url, error: getErrorMessage(error) });
+        throw new Error(`Could not ingest media URL "${url}": ${getErrorMessage(error)}`);
       }
       const draftMedia: DraftMedia = {
         publicId: media.id,
@@ -205,8 +205,8 @@ export async function ingestRemoteDraftMedia(userId: number, items: RemoteMediaI
         const thumbnail = await storeUrl(userId, item.thumbnail_url, { thumbnail: true });
         return { ...draftMedia, thumbnail: { publicId: thumbnail.id, publicUrl: thumbnail.publicUrl } };
       } catch (error) {
-        logger.error('Remote thumbnail ingestion failed', { url: item.thumbnail_url, error: messageOf(error) });
-        throw new Error(`Could not ingest thumbnail URL "${item.thumbnail_url}": ${messageOf(error)}`);
+        logger.error('Remote thumbnail ingestion failed', { url: item.thumbnail_url, error: getErrorMessage(error) });
+        throw new Error(`Could not ingest thumbnail URL "${item.thumbnail_url}": ${getErrorMessage(error)}`);
       }
     })
   );

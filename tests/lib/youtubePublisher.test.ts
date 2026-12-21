@@ -1,9 +1,9 @@
 import type { Pool } from 'pg';
 import { YouTubePublisher, revokeYouTubeTokens, videoMetadata, type YouTubeChannelToken } from '@/lib/publishers/youtube';
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import type { MediaInfo } from '@/lib/publish/types';
-import { clearBucket, mediaUrl, storeMedia } from '../helpers/memoryBucket';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const channel = (expiresInMs: number): YouTubeChannelToken => ({
   channel_id: 'UC123',
@@ -15,7 +15,7 @@ const channel = (expiresInMs: number): YouTubeChannelToken => ({
 
 const video: MediaInfo = {
   publicId: 'vid1',
-  publicUrl: mediaUrl('vid1', 'mp4'),
+  publicUrl: buildMediaUrl('vid1', 'mp4'),
   resourceType: 'video',
   format: 'mp4',
   originalFilename: 'launch-day.mp4',
@@ -111,7 +111,7 @@ describe('YouTubePublisher', () => {
   });
 
   describe('with a custom thumbnail', () => {
-    const thumbnailUrl = mediaUrl('thumb1');
+    const thumbnailUrl = buildMediaUrl('thumb1');
     const withThumbnail = { ...video, thumbnail: { publicId: 'thumb1', publicUrl: thumbnailUrl } };
     const thumbnailCall = () => callTo('https://www.googleapis.com/upload/youtube/v3/thumbnails/set');
 

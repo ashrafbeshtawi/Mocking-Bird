@@ -7,15 +7,15 @@ jest.mock('@/lib/db', () => ({
   default: { query: jest.fn() },
 }));
 
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import { POST } from '@/app/api/media/upload/route';
 import { GET, HEAD } from '@/app/media/[file]/route';
 import { getAuthUserId } from '@/lib/api-auth';
 import pool from '@/lib/db';
 import { getObject } from '@/lib/media/bucket';
-import { userInFlightBytes } from '@/lib/media/store';
-import { clearBucket, storedBytes, storedKeys, storeObject } from '../helpers/memoryBucket';
+import { countUserInFlightBytes } from '@/lib/media/store';
+import { clearBucket, getStoredBytes, listStoredKeys, storeObject } from '../helpers/memoryBucket';
 
 const mockGetAuthUserId = getAuthUserId as jest.MockedFunction<typeof getAuthUserId>;
 const mockQuery = pool.query as jest.Mock;
@@ -52,7 +52,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(401);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
   });
 
   it('stores the file under a random id, records its owner and returns its public URL', async () => {
@@ -68,7 +68,7 @@ describe('POST /api/media/upload', () => {
       bytes: JPEG.length,
       originalFilename: 'my cat.jpg',
     });
-    expect(storedBytes(`${body.publicId}.jpg`)).toEqual(JPEG);
+    expect(getStoredBytes(`${body.publicId}.jpg`)).toEqual(JPEG);
     expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), [
       body.publicId,
       42,
@@ -81,7 +81,7 @@ describe('POST /api/media/upload', () => {
 
   describe('per-user storage quota (MEDIA_MAX_USER_MB)', () => {
     const MB = 1024 * 1024;
-    const storedTotal = (bytes: number) =>
+    const mockStoredTotal = (bytes: number) =>
       mockQuery.mockImplementation(async (sql: string) =>
         sql.includes('SUM(size)') && !sql.includes('INSERT') ? { rows: [{ total: String(bytes) }] } : { rows: [], rowCount: 1 }
       );
@@ -94,35 +94,35 @@ describe('POST /api/media/upload', () => {
 
     it('answers 413 without storing anything when the user is at the limit', async () => {
       process.env.MEDIA_MAX_USER_MB = '1';
-      storedTotal(MB);
+      mockStoredTotal(MB);
 
       const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
       expect(response.status).toBe(413);
       expect((await response.json()).error).toMatch(/1 MB limit/);
-      expect(storedKeys()).toEqual([]);
+      expect(listStoredKeys()).toEqual([]);
       expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
     });
 
     it('answers 413 before streaming when the declared size does not fit', async () => {
       process.env.MEDIA_MAX_USER_MB = '1';
-      storedTotal(MB - 5);
+      mockStoredTotal(MB - 5);
 
       const response = await upload(JPEG, { 'content-type': 'image/jpeg', 'content-length': String(JPEG.length) });
 
       expect(response.status).toBe(413);
-      expect(storedKeys()).toEqual([]);
+      expect(listStoredKeys()).toEqual([]);
     });
 
     it('stops the stream as soon as it passes what is left', async () => {
       process.env.MEDIA_MAX_USER_MB = '1';
-      storedTotal(MB - 5);
+      mockStoredTotal(MB - 5);
 
       const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
       expect(response.status).toBe(413);
       expect((await response.json()).error).toMatch(/limit/);
-      expect(storedKeys()).toEqual([]);
+      expect(listStoredKeys()).toEqual([]);
     });
 
     it('removes the file again when a parallel upload used up the quota meanwhile', async () => {
@@ -133,12 +133,12 @@ describe('POST /api/media/upload', () => {
       const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
       expect(response.status).toBe(413);
-      expect(storedKeys()).toEqual([]);
+      expect(listStoredKeys()).toEqual([]);
     });
 
     it('still takes a file that fits in what is left', async () => {
       process.env.MEDIA_MAX_USER_MB = '1';
-      storedTotal(MB - JPEG.length);
+      mockStoredTotal(MB - JPEG.length);
 
       expect((await upload(JPEG, { 'content-type': 'image/jpeg' })).status).toBe(201);
     });
@@ -146,7 +146,7 @@ describe('POST /api/media/upload', () => {
     // An upload that is still streaming holds what it may still write, so uploads
     // started at the same time cannot each stream up to the per-file limit.
     describe('parallel uploads', () => {
-      const until = async (condition: () => boolean) => {
+      const waitUntil = async (condition: () => boolean) => {
         for (let i = 0; i < 200 && !condition(); i++) await new Promise((r) => setTimeout(r, 5));
         expect(condition()).toBe(true);
       };
@@ -166,10 +166,10 @@ describe('POST /api/media/upload', () => {
 
       it('refuses an upload while another one holds what is left', async () => {
         process.env.MEDIA_MAX_USER_MB = '1';
-        storedTotal(0);
+        mockStoredTotal(0);
 
         const first = openUpload({ 'content-type': 'image/jpeg' });
-        await until(() => userInFlightBytes(42) === MB);
+        await waitUntil(() => countUserInFlightBytes(42) === MB);
 
         const second = await upload(JPEG, { 'content-type': 'image/jpeg' });
         expect(second.status).toBe(413);
@@ -177,18 +177,18 @@ describe('POST /api/media/upload', () => {
 
         first.finish(JPEG);
         expect((await first.response).status).toBe(201);
-        expect(userInFlightBytes(42)).toBe(0);
-        expect(storedKeys()).toHaveLength(1);
+        expect(countUserInFlightBytes(42)).toBe(0);
+        expect(listStoredKeys()).toHaveLength(1);
       });
 
       it('reserves only the declared size, so uploads that fit together all go through', async () => {
         process.env.MEDIA_MAX_USER_MB = '1';
-        storedTotal(0);
+        mockStoredTotal(0);
         const big = new Uint8Array(600 * 1024);
         big.set(JPEG);
 
         const first = openUpload({ 'content-type': 'image/jpeg', 'content-length': String(big.length) });
-        await until(() => userInFlightBytes(42) === big.length);
+        await waitUntil(() => countUserInFlightBytes(42) === big.length);
 
         // 600 KB + 600 KB does not fit in 1 MB; a small file next to it does.
         expect((await upload(big, { 'content-type': 'image/jpeg', 'content-length': String(big.length) })).status).toBe(413);
@@ -196,15 +196,15 @@ describe('POST /api/media/upload', () => {
 
         first.finish(big);
         expect((await first.response).status).toBe(201);
-        expect(userInFlightBytes(42)).toBe(0);
+        expect(countUserInFlightBytes(42)).toBe(0);
       });
 
       it('gives the reservation back when an upload fails', async () => {
         process.env.MEDIA_MAX_USER_MB = '1';
-        storedTotal(0);
+        mockStoredTotal(0);
 
         expect((await upload('<html></html>', { 'content-type': 'image/jpeg' })).status).toBe(415);
-        expect(userInFlightBytes(42)).toBe(0);
+        expect(countUserInFlightBytes(42)).toBe(0);
         expect((await upload(JPEG, { 'content-type': 'image/jpeg' })).status).toBe(201);
       });
     });
@@ -218,7 +218,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(body, { 'content-type': type });
 
     expect(response.status).toBe(status);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
     expect(mockQuery).not.toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.anything());
   });
 
@@ -228,7 +228,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(413);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
   });
 
   it('removes the file again when it cannot be recorded', async () => {
@@ -237,7 +237,7 @@ describe('POST /api/media/upload', () => {
     const response = await upload(JPEG, { 'content-type': 'image/jpeg' });
 
     expect(response.status).toBe(500);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
   });
 });
 

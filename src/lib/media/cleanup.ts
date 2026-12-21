@@ -20,7 +20,7 @@ const DEFAULT_RETENTION_DAYS = 7;
 export const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 60_000;
 
-export function retentionDays(): number {
+export function getRetentionDays(): number {
   const days = Number(process.env.MEDIA_RETENTION_DAYS);
   return Number.isFinite(days) && days >= 1 ? days : DEFAULT_RETENTION_DAYS;
 }
@@ -52,8 +52,8 @@ export interface CleanupResult {
 }
 
 /** One cleanup pass. */
-export async function cleanupMedia(pool: Pool, now = Date.now()): Promise<CleanupResult> {
-  const days = retentionDays();
+export async function cleanUpMedia(pool: Pool, now = Date.now()): Promise<CleanupResult> {
+  const days = getRetentionDays();
   const { rows } = await pool.query<MediaFileRef>(UNREFERENCED_MEDIA_SQL, [days]);
 
   let deleted = 0;
@@ -102,11 +102,11 @@ const scheduler = globalThis as typeof globalThis & { mediaCleanupTimer?: NodeJS
 export function startMediaCleanup(pool: Pool): void {
   if (scheduler.mediaCleanupTimer) return;
   const run = () =>
-    cleanupMedia(pool).catch((error) =>
+    cleanUpMedia(pool).catch((error) =>
       logger.error('Media cleanup failed', error instanceof Error ? error.message : String(error))
     );
   setTimeout(run, FIRST_RUN_DELAY_MS).unref();
   scheduler.mediaCleanupTimer = setInterval(run, CLEANUP_INTERVAL_MS);
   scheduler.mediaCleanupTimer.unref();
-  logger.info('Media cleanup scheduled', { everyHours: CLEANUP_INTERVAL_MS / 3_600_000, retentionDays: retentionDays() });
+  logger.info('Media cleanup scheduled', { everyHours: CLEANUP_INTERVAL_MS / 3_600_000, retentionDays: getRetentionDays() });
 }

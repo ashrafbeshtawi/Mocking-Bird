@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAuthUserId } from '@/lib/api-auth';
 import { createLogger } from '@/lib/logger';
 import { saveMedia } from '@/lib/media/store';
-import { MediaError, maxBytesFor, mediaTypeForMime } from '@/lib/media/files';
+import { MediaError, getMaxBytes, findMediaTypeByMime } from '@/lib/media/files';
 
 const logger = createLogger('MediaUploadAPI');
 
@@ -27,12 +27,12 @@ export async function POST(req: Request) {
   }
 
   const mime = (req.headers.get('content-type') ?? '').split(';')[0].trim().toLowerCase();
-  const type = mediaTypeForMime(mime);
+  const type = findMediaTypeByMime(mime);
   if (!type) {
     return NextResponse.json({ error: `Unsupported file type: ${mime || 'unknown'}. Upload an image or a video.` }, { status: 415 });
   }
 
-  const maxBytes = maxBytesFor(type.resourceType);
+  const maxBytes = getMaxBytes(type.resourceType);
 
   const declaredSize = Number(req.headers.get('content-length'));
   if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {

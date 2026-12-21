@@ -65,7 +65,7 @@ const tiktokSettings = z
 
 // External URLs can expire, so drafts must not reference them directly.
 // Download them into our media store (same store the UI uploads to) at write time.
-const toMedia = async (userId: number, items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
+const storeDraftMedia = async (userId: number, items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
   items && items.length > 0 ? ingestRemoteDraftMedia(userId, items) : null;
 
 const json = (data: unknown) => ({
@@ -227,7 +227,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = await toMedia(auth.userId, media);
+          storedMedia = await storeDraftMedia(auth.userId, media);
         } catch (error) {
           return fail((error as Error).message);
         }
@@ -275,7 +275,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = media !== undefined ? await toMedia(auth.userId, media) : existing.media;
+          storedMedia = media !== undefined ? await storeDraftMedia(auth.userId, media) : existing.media;
         } catch (error) {
           return fail((error as Error).message);
         }

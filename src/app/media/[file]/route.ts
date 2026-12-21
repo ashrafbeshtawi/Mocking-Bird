@@ -1,5 +1,5 @@
 import { createLogger } from '@/lib/logger';
-import { getMediaObject, mediaTypeForExt, parseMediaFileName } from '@/lib/media/files';
+import { getMediaObject, findMediaTypeByExt, parseMediaFileName } from '@/lib/media/files';
 
 /**
  * GET/HEAD /media/<id>.<ext> — serves an uploaded file to anyone (the platforms
@@ -15,26 +15,26 @@ const logger = createLogger('MediaFiles');
 
 type Params = { params: Promise<{ file: string }> };
 
-const plain = (status: number, text: string) => new Response(text, { status, headers: { 'Content-Type': 'text/plain' } });
+const respondWithText = (status: number, text: string) => new Response(text, { status, headers: { 'Content-Type': 'text/plain' } });
 
 async function serve(req: Request, { params }: Params, method: 'GET' | 'HEAD'): Promise<Response> {
   const file = (await params).file;
   const ref = parseMediaFileName(file);
-  if (!ref) return plain(404, 'Not found');
+  if (!ref) return respondWithText(404, 'Not found');
 
   let stored: Response;
   try {
     stored = await getMediaObject(ref, { method, range: req.headers.get('range') });
   } catch (error) {
     logger.error('Media storage unreachable', { file, error: error instanceof Error ? error.message : String(error) });
-    return plain(502, 'Media storage unavailable');
+    return respondWithText(502, 'Media storage unavailable');
   }
   if (stored.status !== 200 && stored.status !== 206) {
     await stored.body?.cancel();
   }
 
   const headers = new Headers({
-    'Content-Type': mediaTypeForExt(ref.ext)!.mime,
+    'Content-Type': findMediaTypeByExt(ref.ext)!.mime,
     'Accept-Ranges': 'bytes',
     // A file never changes under its id (it is only ever deleted)
     'Cache-Control': 'public, max-age=86400, immutable',
@@ -53,10 +53,10 @@ async function serve(req: Request, { params }: Params, method: 'GET' | 'HEAD'): 
       headers.set('Content-Range', stored.headers.get('Content-Range') ?? '');
       return new Response(null, { status: 416, headers });
     case 404:
-      return plain(404, 'Not found');
+      return respondWithText(404, 'Not found');
     default:
       logger.error('Unexpected answer from media storage', { file, status: stored.status });
-      return plain(502, 'Media storage unavailable');
+      return respondWithText(502, 'Media storage unavailable');
   }
 }
 

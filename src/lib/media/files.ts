@@ -33,23 +33,23 @@ export const MEDIA_TYPES: readonly MediaType[] = [
   { ext: 'webm', mime: 'video/webm', resourceType: 'video' },
 ];
 
-export const mediaTypeForMime = (mime: string): MediaType | undefined =>
+export const findMediaTypeByMime = (mime: string): MediaType | undefined =>
   MEDIA_TYPES.find((t) => t.mime === mime.split(';')[0].trim().toLowerCase());
 
-export const mediaTypeForExt = (ext: string): MediaType | undefined => MEDIA_TYPES.find((t) => t.ext === ext);
+export const findMediaTypeByExt = (ext: string): MediaType | undefined => MEDIA_TYPES.find((t) => t.ext === ext);
 
 const MB = 1024 * 1024;
 
-const envMegabytes = (name: string, fallback: number): number => {
+const readEnvMegabytes = (name: string, fallback: number): number => {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
 
 /** Largest upload accepted per resource type (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB). */
-export function maxBytesFor(resourceType: MediaResourceType): number {
+export function getMaxBytes(resourceType: MediaResourceType): number {
   return resourceType === 'video'
-    ? envMegabytes('MEDIA_MAX_VIDEO_MB', 512) * MB
-    : envMegabytes('MEDIA_MAX_IMAGE_MB', 25) * MB;
+    ? readEnvMegabytes('MEDIA_MAX_VIDEO_MB', 512) * MB
+    : readEnvMegabytes('MEDIA_MAX_IMAGE_MB', 25) * MB;
 }
 
 /**
@@ -57,15 +57,15 @@ export function maxBytesFor(resourceType: MediaResourceType): number {
  * Anyone can sign in, and the files sit on the same disk as Postgres and the
  * other services, so one account must not be able to fill it.
  */
-export function maxUserBytes(): number {
-  return envMegabytes('MEDIA_MAX_USER_MB', 2048) * MB;
+export function getMaxUserBytes(): number {
+  return readEnvMegabytes('MEDIA_MAX_USER_MB', 2048) * MB;
 }
 
 // 16 random bytes as base64url: 22 characters, 128 bits, not guessable.
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const FILE_NAME_PATTERN = /^([A-Za-z0-9_-]{22})\.([a-z0-9]{2,5})$/;
 
-export const newMediaId = (): string => randomBytes(16).toString('base64url');
+export const generateMediaId = (): string => randomBytes(16).toString('base64url');
 
 export interface MediaFileRef {
   id: string;
@@ -75,33 +75,33 @@ export interface MediaFileRef {
 /** `<id>.<ext>` when it is exactly a media file name we could have written, otherwise null. */
 export function parseMediaFileName(name: string): MediaFileRef | null {
   const match = FILE_NAME_PATTERN.exec(name);
-  if (!match || !mediaTypeForExt(match[2])) return null;
+  if (!match || !findMediaTypeByExt(match[2])) return null;
   return { id: match[1], ext: match[2] };
 }
 
 /** Bucket key of a media file. Only validated ids and known extensions get here. */
-export function mediaKey({ id, ext }: MediaFileRef): string {
-  if (!ID_PATTERN.test(id) || !mediaTypeForExt(ext)) {
+export function buildMediaKey({ id, ext }: MediaFileRef): string {
+  if (!ID_PATTERN.test(id) || !findMediaTypeByExt(ext)) {
     throw new Error('Invalid media file reference');
   }
   return `${id}.${ext}`;
 }
 
 /** Public base URL of the app (NEXTAUTH_URL), falling back to the request's origin. */
-function publicBase(requestUrl?: string): string {
+function resolvePublicBase(requestUrl?: string): string {
   return process.env.NEXTAUTH_URL || requestUrl || 'http://localhost:3000';
 }
 
 /** Public URL of a media file, e.g. https://mockingbird.datenflow.de/media/<id>.mp4 */
-export function mediaPublicUrl(ref: MediaFileRef, requestUrl?: string): string {
-  return new URL(`${MEDIA_PATH_PREFIX}${ref.id}.${ref.ext}`, publicBase(requestUrl)).toString();
+export function buildMediaPublicUrl(ref: MediaFileRef, requestUrl?: string): string {
+  return new URL(`${MEDIA_PATH_PREFIX}${ref.id}.${ref.ext}`, resolvePublicBase(requestUrl)).toString();
 }
 
 /**
  * The media file a URL points to, when it is one of ours: a /media/<id>.<ext> path
  * on our public origin (any origin when NEXTAUTH_URL is not set). Any other URL is null.
  */
-export function ownMediaFromUrl(url: string): MediaFileRef | null {
+export function parseOwnMediaUrl(url: string): MediaFileRef | null {
   let parsed: URL;
   try {
     parsed = new URL(url);
@@ -122,7 +122,7 @@ export function ownMediaFromUrl(url: string): MediaFileRef | null {
   return parseMediaFileName(parsed.pathname.slice(MEDIA_PATH_PREFIX.length));
 }
 
-export const isOwnMediaUrl = (url: string): boolean => ownMediaFromUrl(url) !== null;
+export const isOwnMediaUrl = (url: string): boolean => parseOwnMediaUrl(url) !== null;
 
 /**
  * The bucket's answer for a stored file: 200 with the bytes, 206 or 416 for a
@@ -132,7 +132,7 @@ export function getMediaObject(
   ref: MediaFileRef,
   options: { method?: 'GET' | 'HEAD'; range?: string | null } = {}
 ): Promise<Response> {
-  return getObject(mediaKey(ref), options);
+  return getObject(buildMediaKey(ref), options);
 }
 
 /**
@@ -141,14 +141,14 @@ export function getMediaObject(
  * any other URL, so the server never downloads from a URL a client sent.
  */
 export async function fetchMedia(url: string): Promise<Response> {
-  const ref = ownMediaFromUrl(url);
+  const ref = parseOwnMediaUrl(url);
   if (!ref) throw new Error(`${url} is not a media file uploaded to Mockingbird`);
   const response = await getMediaObject(ref);
   if (!response.ok) {
     await response.body?.cancel();
     return new Response(null, { status: response.status, statusText: response.statusText });
   }
-  const headers = new Headers({ 'content-type': mediaTypeForExt(ref.ext)!.mime });
+  const headers = new Headers({ 'content-type': findMediaTypeByExt(ref.ext)!.mime });
   const length = response.headers.get('content-length');
   if (length) headers.set('content-length', length);
   return new Response(response.body, { status: 200, headers });
@@ -172,7 +172,7 @@ export class MediaError extends Error {
 
 const startsWith = (bytes: Uint8Array, signature: number[], offset = 0) =>
   bytes.length >= offset + signature.length && signature.every((b, i) => bytes[offset + i] === b);
-const ascii = (s: string) => [...s].map((c) => c.charCodeAt(0));
+const toAsciiBytes = (s: string) => [...s].map((c) => c.charCodeAt(0));
 
 /**
  * Whether the first bytes of a file match its declared type, so a script or HTML
@@ -185,15 +185,15 @@ export function matchesSignature(head: Uint8Array, mime: string): boolean {
     case 'image/png':
       return startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
     case 'image/gif':
-      return startsWith(head, ascii('GIF87a')) || startsWith(head, ascii('GIF89a'));
+      return startsWith(head, toAsciiBytes('GIF87a')) || startsWith(head, toAsciiBytes('GIF89a'));
     case 'image/webp':
-      return startsWith(head, ascii('RIFF')) && startsWith(head, ascii('WEBP'), 8);
+      return startsWith(head, toAsciiBytes('RIFF')) && startsWith(head, toAsciiBytes('WEBP'), 8);
     case 'video/webm':
       return startsWith(head, [0x1a, 0x45, 0xdf, 0xa3]);
     case 'video/mp4':
     case 'video/quicktime':
       // ISO base media: a box size, then the box type (ftyp; old QuickTime files may start with other atoms)
-      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((box) => startsWith(head, ascii(box), 4));
+      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((box) => startsWith(head, toAsciiBytes(box), 4));
     default:
       return false;
   }
@@ -221,7 +221,7 @@ export async function writeMediaFile(
   body: ReadableStream<Uint8Array>,
   { mime, maxBytes, tooLargeMessage }: { mime: string; maxBytes: number; tooLargeMessage?: string }
 ): Promise<number> {
-  const key = mediaKey(ref);
+  const key = buildMediaKey(ref);
   // ponytail: staged on local disk so size and type are checked before upload; stream to S3 multipart if disk I/O matters
   const partPath = path.join(os.tmpdir(), `mockingbird-${key}.part`);
 
@@ -275,5 +275,5 @@ export async function writeMediaFile(
 
 /** Deletes stored files; a file that is already gone is fine. */
 export async function deleteMediaFiles(refs: MediaFileRef[]): Promise<void> {
-  await Promise.all(refs.map((ref) => deleteObject(mediaKey(ref))));
+  await Promise.all(refs.map((ref) => deleteObject(buildMediaKey(ref))));
 }

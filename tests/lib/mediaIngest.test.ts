@@ -7,12 +7,12 @@ jest.mock('dns/promises', () => ({
   lookup: jest.fn(),
 }));
 
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import { lookup } from 'dns/promises';
 import pool from '@/lib/db';
 import { ingestRemoteDraftMedia, isBlockedAddress } from '@/lib/media/ingest';
-import { clearBucket, storedKeys, storeObject } from '../helpers/memoryBucket';
+import { clearBucket, listStoredKeys, storeObject } from '../helpers/memoryBucket';
 
 const mockQuery = pool.query as jest.Mock;
 const mockLookup = lookup as unknown as jest.Mock;
@@ -69,7 +69,7 @@ describe('ingestRemoteDraftMedia', () => {
     for (const m of media) {
       expect(m.publicUrl).toBe(`https://mb.example/media/${m.publicId}.${m.format}`);
     }
-    expect(storedKeys()).toEqual(media.map((m) => `${m.publicId}.${m.format}`).sort());
+    expect(listStoredKeys()).toEqual(media.map((m) => `${m.publicId}.${m.format}`).sort());
     expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.arrayContaining([7]));
   });
 
@@ -97,7 +97,7 @@ describe('ingestRemoteDraftMedia', () => {
     await expect(ingestRemoteDraftMedia(7, ['file:///etc/passwd'])).rejects.toThrow('only http and https URLs');
 
     expect(fetchMock.mock.calls.map(([url]) => String(url))).toEqual(['https://cdn.example/redirect']);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
   });
 
   it('refuses anything that is not an image or video', async () => {
@@ -113,12 +113,12 @@ describe('ingestRemoteDraftMedia', () => {
     mockQuery.mockResolvedValueOnce({ rows: [{ ...row, user_id: 7 }] });
     const [own] = await ingestRemoteDraftMedia(7, [`https://mb.example/media/${ID}.jpg`]);
     expect(own.publicUrl).toBe(`https://mb.example/media/${ID}.jpg`);
-    expect(storedKeys()).toEqual([`${ID}.jpg`]);
+    expect(listStoredKeys()).toEqual([`${ID}.jpg`]);
 
     mockQuery.mockResolvedValueOnce({ rows: [{ ...row, user_id: 99 }] });
     const [copy] = await ingestRemoteDraftMedia(7, [`https://mb.example/media/${ID}.jpg`]);
     expect(copy.publicId).not.toBe(ID);
-    expect(storedKeys()).toHaveLength(2);
+    expect(listStoredKeys()).toHaveLength(2);
 
     expect(fetchMock).not.toHaveBeenCalled();
   });

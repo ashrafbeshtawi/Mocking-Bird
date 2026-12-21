@@ -1,9 +1,9 @@
 import type { Pool } from 'pg';
 import { LinkedInPublisher, escapeCommentary, type LinkedInAccountToken } from '@/lib/publishers/linkedin';
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import type { MediaInfo } from '@/lib/publish/types';
-import { clearBucket, mediaUrl, storeMedia } from '../helpers/memoryBucket';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const account: LinkedInAccountToken = {
   linkedin_user_id: 'abc123',
@@ -12,9 +12,9 @@ const account: LinkedInAccountToken = {
   expires_at: new Date(Date.now() + 86_400_000),
 };
 
-const image = (n: number): MediaInfo => ({
+const buildImage = (n: number): MediaInfo => ({
   publicId: `img${n}`,
-  publicUrl: mediaUrl(`img${n}`),
+  publicUrl: buildMediaUrl(`img${n}`),
   resourceType: 'image',
   format: 'jpg',
   originalFilename: `img${n}.jpg`,
@@ -59,8 +59,8 @@ describe('LinkedInPublisher', () => {
   });
 
   it('uploads each image and attaches them as a multi-image post', async () => {
-    storeMedia(image(1).publicUrl, 'bytes');
-    storeMedia(image(2).publicUrl, 'bytes');
+    storeMedia(buildImage(1).publicUrl, 'bytes');
+    storeMedia(buildImage(2).publicUrl, 'bytes');
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('initializeUpload')) {
         const n = fetchMock.mock.calls.filter(([u]) => String(u).includes('initializeUpload')).length;
@@ -70,7 +70,7 @@ describe('LinkedInPublisher', () => {
       return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:2' } });
     });
 
-    const { successful } = await publisher.publishToAccounts({ text: '', media: [image(1), image(2)] }, [account]);
+    const { successful } = await publisher.publishToAccounts({ text: '', media: [buildImage(1), buildImage(2)] }, [account]);
 
     expect(successful).toHaveLength(1);
     expect(postBody().content.multiImage.images.map((i: { id: string }) => i.id).sort()).toEqual([
@@ -91,7 +91,7 @@ describe('LinkedInPublisher', () => {
   it('uploads a video in the assigned parts, finalizes it, and posts it once available', async () => {
     const statuses = ['PROCESSING', 'AVAILABLE'];
     jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => { fn(); return 0; }) as never);
-    storeMedia(image(1).publicUrl, '0123456789');
+    storeMedia(buildImage(1).publicUrl, '0123456789');
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('videos?action=initializeUpload')) {
         return json({
@@ -112,7 +112,7 @@ describe('LinkedInPublisher', () => {
       if (url.includes('/videos/') && !init?.method) return json({ status: statuses.shift() });
       return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:3' } });
     });
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
     const { successful, failed } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
@@ -131,14 +131,14 @@ describe('LinkedInPublisher', () => {
 
   describe('with a custom thumbnail', () => {
     const video: MediaInfo = {
-      ...image(1),
+      ...buildImage(1),
       resourceType: 'video',
-      thumbnail: { publicId: 'thumb1', publicUrl: mediaUrl('thumb1') },
+      thumbnail: { publicId: 'thumb1', publicUrl: buildMediaUrl('thumb1') },
     };
 
     const mockVideoFlow = (thumbnailStatus: number) => {
       storeMedia(video.publicUrl, '0123');
-      storeMedia(mediaUrl('thumb1'), 'jpeg');
+      storeMedia(buildMediaUrl('thumb1'), 'jpeg');
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
         if (url.includes('videos?action=initializeUpload')) {
           return json({
@@ -197,7 +197,7 @@ describe('LinkedInPublisher', () => {
   });
 
   it('fails when LinkedIn cannot process the video', async () => {
-    storeMedia(image(1).publicUrl, '0123');
+    storeMedia(buildImage(1).publicUrl, '0123');
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
       if (url.includes('initializeUpload')) {
         return json({ value: { video: 'urn:li:video:9', uploadToken: '', uploadInstructions: [{ uploadUrl: 'https://upload/a', firstByte: 0, lastByte: 3 }] } });
@@ -205,7 +205,7 @@ describe('LinkedInPublisher', () => {
       if (url.includes('/videos/') && !init?.method) return json({ status: 'PROCESSING_FAILED' });
       return new Response(null, { status: 200 });
     });
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
     const { failed } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
@@ -213,9 +213,9 @@ describe('LinkedInPublisher', () => {
   });
 
   it('fails a video combined with other media', async () => {
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
-    const { failed } = await publisher.publishToAccounts({ text: 'hi', media: [video, image(2)] }, [account]);
+    const { failed } = await publisher.publishToAccounts({ text: 'hi', media: [video, buildImage(2)] }, [account]);
 
     expect(failed[0].error.message).toBe('LinkedIn posts can contain one video, without other media.');
     expect(fetchMock).not.toHaveBeenCalled();

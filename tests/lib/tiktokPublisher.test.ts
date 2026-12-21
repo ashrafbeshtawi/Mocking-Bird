@@ -153,10 +153,10 @@ describe('TikTokPublisher', () => {
 
   describe('photo posts', () => {
     const originalBase = process.env.NEXTAUTH_URL;
-    const ownUrl = (id: string, ext: string) => `https://mb.example/media/${id}.${ext}`;
-    const photo = (id: string, ext = 'jpg'): MediaInfo => ({
+    const buildOwnUrl = (id: string, ext: string) => `https://mb.example/media/${id}.${ext}`;
+    const buildPhoto = (id: string, ext = 'jpg'): MediaInfo => ({
       publicId: id,
-      publicUrl: ownUrl(id, ext),
+      publicUrl: buildOwnUrl(id, ext),
       resourceType: 'image',
       format: ext,
       originalFilename: `${id}.${ext}`,
@@ -177,7 +177,7 @@ describe('TikTokPublisher', () => {
     });
 
     it('posts our images as a TikTok photo post pulled from their URLs', async () => {
-      const photos = [photo('AAAAAAAAAAAAAAAAAAAAAA'), photo('BBBBBBBBBBBBBBBBBBBBBB', 'webp')];
+      const photos = [buildPhoto('AAAAAAAAAAAAAAAAAAAAAA'), buildPhoto('BBBBBBBBBBBBBBBBBBBBBB', 'webp')];
 
       const { successful, failed } = await publisher.publishToAccounts(
         { text: 'Gallery', settings, media: photos },
@@ -210,7 +210,7 @@ describe('TikTokPublisher', () => {
       };
       const old = await publisher.publishToAccounts({ text: '', settings, media: [foreignPhoto] }, [account(3_600_000)]);
       const png = await publisher.publishToAccounts(
-        { text: '', settings, media: [photo('CCCCCCCCCCCCCCCCCCCCCC', 'png')] },
+        { text: '', settings, media: [buildPhoto('CCCCCCCCCCCCCCCCCCCCCC', 'png')] },
         [account(3_600_000)]
       );
 

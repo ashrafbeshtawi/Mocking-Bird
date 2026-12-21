@@ -20,7 +20,7 @@ interface Bucket {
   send: (path: string, init?: RequestInit) => Promise<Response>;
 }
 
-function bucket(): Bucket {
+function buildBucketClient(): Bucket {
   const { S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY } = process.env;
   if (!S3_ENDPOINT || !S3_BUCKET || !S3_ACCESS_KEY_ID || !S3_SECRET_ACCESS_KEY) {
     throw new Error('Media storage is not configured (S3_ENDPOINT, S3_BUCKET, S3_ACCESS_KEY_ID, S3_SECRET_ACCESS_KEY)');
@@ -53,7 +53,7 @@ function bucket(): Bucket {
   return { sign, send };
 }
 
-async function failure(operation: string, key: string, response: Response): Promise<Error> {
+async function buildS3Error(operation: string, key: string, response: Response): Promise<Error> {
   const detail = (await response.text().catch(() => '')).slice(0, 300);
   return new Error(`S3 ${operation} ${key} failed with ${response.status}: ${detail}`);
 }
@@ -65,7 +65,7 @@ async function failure(operation: string, key: string, response: Response): Prom
  */
 export async function putObject(key: string, filePath: string, mime: string): Promise<void> {
   const { size } = await stat(filePath);
-  const signed = await bucket().sign(`/${key}`, {
+  const signed = await buildBucketClient().sign(`/${key}`, {
     method: 'PUT',
     headers: { 'Content-Type': mime, 'Content-Length': String(size) },
   });
@@ -91,38 +91,38 @@ export async function putObject(key: string, filePath: string, mime: string): Pr
  * Range, 404 when there is no such object. The caller reads or cancels the body.
  */
 export async function getObject(key: string, { method = 'GET', range }: { method?: 'GET' | 'HEAD'; range?: string | null } = {}): Promise<Response> {
-  return bucket().send(`/${key}`, { method, headers: range ? { Range: range } : {} });
+  return buildBucketClient().send(`/${key}`, { method, headers: range ? { Range: range } : {} });
 }
 
 /** Deletes `key`; an object that is already gone is fine. */
 export async function deleteObject(key: string): Promise<void> {
-  const response = await bucket().send(`/${key}`, { method: 'DELETE' });
-  if (!response.ok && response.status !== 404) throw await failure('DELETE', key, response);
+  const response = await buildBucketClient().send(`/${key}`, { method: 'DELETE' });
+  if (!response.ok && response.status !== 404) throw await buildS3Error('DELETE', key, response);
   await response.body?.cancel();
 }
 
-const xmlUnescape = (s: string) =>
+const unescapeXml = (s: string) =>
   s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
 
 /** Every object in the bucket with its upload time (ms since epoch). */
 export async function listObjects(): Promise<Array<{ key: string; lastModified: number }>> {
-  const { send } = bucket();
+  const { send } = buildBucketClient();
   const objects: Array<{ key: string; lastModified: number }> = [];
   let token: string | undefined;
   do {
     const query = new URLSearchParams({ 'list-type': '2' });
     if (token) query.set('continuation-token', token);
     const response = await send(`?${query}`);
-    if (!response.ok) throw await failure('LIST', '', response);
+    if (!response.ok) throw await buildS3Error('LIST', '', response);
     const xml = await response.text();
     // ponytail: regex over ListObjectsV2 XML; enough for our own flat keys, use an XML parser if keys get structure
     for (const [, entry] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
       const key = /<Key>([\s\S]*?)<\/Key>/.exec(entry)?.[1];
       const lastModified = Date.parse(/<LastModified>([\s\S]*?)<\/LastModified>/.exec(entry)?.[1] ?? '');
-      if (key) objects.push({ key: xmlUnescape(key), lastModified });
+      if (key) objects.push({ key: unescapeXml(key), lastModified });
     }
     token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
-      ? xmlUnescape(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1] ?? '') || undefined
+      ? unescapeXml(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1] ?? '') || undefined
       : undefined;
   } while (token);
   return objects;

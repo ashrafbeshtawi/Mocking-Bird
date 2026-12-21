@@ -1,7 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { MediaInfo } from '@/lib/publish/types';
-import { ownMediaFromUrl } from '@/lib/media/files';
+import { parseOwnMediaUrl } from '@/lib/media/files';
 import {
   TIKTOK_API_URL,
   TIKTOK_REVOKE_URL,
@@ -73,7 +73,7 @@ function checkPhotos(photos: MediaInfo[]): void {
     throw new Error(`TikTok photo posts take at most ${TIKTOK_MAX_PHOTOS} photos.`);
   }
   for (const photo of photos) {
-    const ref = ownMediaFromUrl(photo.publicUrl);
+    const ref = parseOwnMediaUrl(photo.publicUrl);
     if (!ref) {
       throw new Error(`TikTok photo posts need images uploaded to MockingBird. Upload ${photo.originalFilename} again.`);
     }

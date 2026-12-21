@@ -1,4 +1,4 @@
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import { existsSync } from 'fs';
 import os from 'os';
@@ -7,23 +7,23 @@ import {
   fetchMedia,
   listMediaFiles,
   matchesSignature,
-  mediaKey,
-  mediaPublicUrl,
+  buildMediaKey,
+  buildMediaPublicUrl,
   MediaError,
-  newMediaId,
-  ownMediaFromUrl,
+  generateMediaId,
+  parseOwnMediaUrl,
   parseMediaFileName,
   sniffMime,
   writeMediaFile,
 } from '@/lib/media/files';
 import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
-import { clearBucket, storedBytes, storedKeys, storeObject } from '../helpers/memoryBucket';
+import { clearBucket, getStoredBytes, listStoredKeys, storeObject } from '../helpers/memoryBucket';
 
 const ID = 'AbCdEfGhIjKlMnOp_rSt-v';
 const JPEG = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0, 0x10, 0x4a, 0x46, 0x49, 0x46, 0, 1, 1, 1]);
 const MP4 = new Uint8Array([0, 0, 0, 0x18, 0x66, 0x74, 0x79, 0x70, 0x6d, 0x70, 0x34, 0x32, 0, 0, 0, 0]);
 
-const streamOf = (...chunks: Uint8Array[]) =>
+const createStream = (...chunks: Uint8Array[]) =>
   new ReadableStream<Uint8Array>({
     start(controller) {
       chunks.forEach((chunk) => controller.enqueue(chunk));
@@ -46,9 +46,9 @@ afterEach(() => {
 
 describe('media ids and file names', () => {
   it('creates 22-character url-safe ids that make valid file names', () => {
-    const id = newMediaId();
+    const id = generateMediaId();
     expect(id).toMatch(/^[A-Za-z0-9_-]{22}$/);
-    expect(newMediaId()).not.toBe(id);
+    expect(generateMediaId()).not.toBe(id);
     expect(parseMediaFileName(`${id}.mp4`)).toEqual({ id, ext: 'mp4' });
   });
 
@@ -66,9 +66,9 @@ describe('media ids and file names', () => {
   });
 
   it('only builds bucket keys for valid references', () => {
-    expect(mediaKey({ id: ID, ext: 'jpg' })).toBe(`${ID}.jpg`);
-    expect(() => mediaKey({ id: '../x', ext: 'jpg' })).toThrow('Invalid media file reference');
-    expect(() => mediaKey({ id: ID, ext: 'sh' })).toThrow('Invalid media file reference');
+    expect(buildMediaKey({ id: ID, ext: 'jpg' })).toBe(`${ID}.jpg`);
+    expect(() => buildMediaKey({ id: '../x', ext: 'jpg' })).toThrow('Invalid media file reference');
+    expect(() => buildMediaKey({ id: ID, ext: 'sh' })).toThrow('Invalid media file reference');
   });
 
   it('lists only the media files in the bucket', async () => {
@@ -81,20 +81,20 @@ describe('media ids and file names', () => {
 
 describe('media URLs', () => {
   it('builds public URLs on NEXTAUTH_URL', () => {
-    expect(mediaPublicUrl({ id: ID, ext: 'mp4' })).toBe(`https://mb.example/media/${ID}.mp4`);
+    expect(buildMediaPublicUrl({ id: ID, ext: 'mp4' })).toBe(`https://mb.example/media/${ID}.mp4`);
   });
 
   it('recognises our own media URLs only', () => {
-    expect(ownMediaFromUrl(`https://mb.example/media/${ID}.mp4`)).toEqual({ id: ID, ext: 'mp4' });
-    expect(ownMediaFromUrl(`https://cdn.example/video/upload/v1/${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl(`https://evil.example/media/${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl(`https://mb.example/media/../${ID}.mp4`)).toBeNull(); // normalizes to /<id>.mp4
-    expect(ownMediaFromUrl(`https://mb.example/media/x/../../etc/${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl(`https://mb.example/media/%2E%2E%2F${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl(`https://mb.example/media/${ID}.mp4?x=1`)).toBeNull();
-    expect(ownMediaFromUrl(`https://user:pw@mb.example/media/${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl(`file:///media/${ID}.mp4`)).toBeNull();
-    expect(ownMediaFromUrl('not a url')).toBeNull();
+    expect(parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4`)).toEqual({ id: ID, ext: 'mp4' });
+    expect(parseOwnMediaUrl(`https://cdn.example/video/upload/v1/${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl(`https://evil.example/media/${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl(`https://mb.example/media/../${ID}.mp4`)).toBeNull(); // normalizes to /<id>.mp4
+    expect(parseOwnMediaUrl(`https://mb.example/media/x/../../etc/${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl(`https://mb.example/media/%2E%2E%2F${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4?x=1`)).toBeNull();
+    expect(parseOwnMediaUrl(`https://user:pw@mb.example/media/${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl(`file:///media/${ID}.mp4`)).toBeNull();
+    expect(parseOwnMediaUrl('not a url')).toBeNull();
   });
 });
 
@@ -112,23 +112,23 @@ describe('file signatures', () => {
 
 describe('writeMediaFile', () => {
   it('stores the file in the bucket and leaves no temporary file', async () => {
-    const size = await writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(JPEG.subarray(0, 3), JPEG.subarray(3)), {
+    const size = await writeMediaFile({ id: ID, ext: 'jpg' }, createStream(JPEG.subarray(0, 3), JPEG.subarray(3)), {
       mime: 'image/jpeg',
       maxBytes: 1000,
     });
 
     expect(size).toBe(JPEG.length);
-    expect(storedBytes(`${ID}.jpg`)).toEqual(JPEG);
-    expect(storedKeys()).toEqual([`${ID}.jpg`]);
+    expect(getStoredBytes(`${ID}.jpg`)).toEqual(JPEG);
+    expect(listStoredKeys()).toEqual([`${ID}.jpg`]);
     expect(existsSync(partFile)).toBe(false);
   });
 
   it('aborts with 413 once the stream passes the limit and keeps nothing', async () => {
-    const write = writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(JPEG, JPEG), { mime: 'image/jpeg', maxBytes: 20 });
+    const write = writeMediaFile({ id: ID, ext: 'jpg' }, createStream(JPEG, JPEG), { mime: 'image/jpeg', maxBytes: 20 });
 
     await expect(write).rejects.toEqual(expect.objectContaining({ status: 413 }));
     await expect(write).rejects.toBeInstanceOf(MediaError);
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
     expect(existsSync(partFile)).toBe(false);
   });
 
@@ -136,14 +136,14 @@ describe('writeMediaFile', () => {
     const html = new TextEncoder().encode('<!doctype html><script>alert(1)</script>');
 
     await expect(
-      writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(html), { mime: 'image/jpeg', maxBytes: 1000 })
+      writeMediaFile({ id: ID, ext: 'jpg' }, createStream(html), { mime: 'image/jpeg', maxBytes: 1000 })
     ).rejects.toEqual(expect.objectContaining({ status: 415 }));
-    expect(storedKeys()).toEqual([]);
+    expect(listStoredKeys()).toEqual([]);
   });
 
   it('rejects an empty body', async () => {
     await expect(
-      writeMediaFile({ id: ID, ext: 'jpg' }, streamOf(), { mime: 'image/jpeg', maxBytes: 1000 })
+      writeMediaFile({ id: ID, ext: 'jpg' }, createStream(), { mime: 'image/jpeg', maxBytes: 1000 })
     ).rejects.toEqual(expect.objectContaining({ status: 400 }));
   });
 });

@@ -2,12 +2,12 @@ import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import {
   deleteMediaFiles,
-  mediaPublicUrl,
-  mediaTypeForExt,
-  mediaTypeForMime,
+  buildMediaPublicUrl,
+  findMediaTypeByExt,
+  findMediaTypeByMime,
   MediaError,
-  maxUserBytes,
-  newMediaId,
+  getMaxUserBytes,
+  generateMediaId,
   writeMediaFile,
   type MediaFileRef,
   type MediaResourceType,
@@ -28,7 +28,7 @@ export interface StoredMedia {
 }
 
 /** Bytes the user has stored right now. */
-export async function userMediaBytes(userId: number): Promise<number> {
+export async function sumUserMediaBytes(userId: number): Promise<number> {
   const { rows } = await pool.query<{ total: string }>(
     'SELECT COALESCE(SUM(size), 0) AS total FROM media WHERE user_id = $1',
     [userId]
@@ -36,7 +36,7 @@ export async function userMediaBytes(userId: number): Promise<number> {
   return Number(rows[0]?.total ?? 0);
 }
 
-const quotaMessage = (quota: number) =>
+const buildQuotaMessage = (quota: number) =>
   `This file would take your media storage over its ${Math.round(quota / MB)} MB limit. ` +
   'Uploads no draft uses are removed after a few days; delete drafts you no longer need or try again later.';
 
@@ -54,7 +54,7 @@ const inFlightBytes = (reservations.mediaInFlightBytes ??= new Map());
 const userLocks = (reservations.mediaUserLocks ??= new Map());
 
 /** Runs `fn` for one user at a time, so reading the totals and reserving is one step. */
-async function withUserLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
+async function runWithUserLock<T>(userId: number, fn: () => Promise<T>): Promise<T> {
   const previous = userLocks.get(userId) ?? Promise.resolve();
   const run = previous.catch(() => {}).then(fn);
   const tail = run.catch(() => {});
@@ -73,7 +73,7 @@ function release(userId: number, bytes: number) {
 }
 
 /** Bytes reserved right now by the user's unfinished uploads (for tests and logs). */
-export function userInFlightBytes(userId: number): number {
+export function countUserInFlightBytes(userId: number): number {
   return inFlightBytes.get(userId) ?? 0;
 }
 
@@ -84,11 +84,11 @@ export function userInFlightBytes(userId: number): number {
  * what the user's other uploads have reserved.
  */
 async function reserve(userId: number, quota: number, maxBytes: number, declaredSize?: number): Promise<number> {
-  return withUserLock(userId, async () => {
-    const left = quota - (await userMediaBytes(userId)) - userInFlightBytes(userId);
+  return runWithUserLock(userId, async () => {
+    const left = quota - (await sumUserMediaBytes(userId)) - countUserInFlightBytes(userId);
     const wanted = declaredSize !== undefined ? Math.min(declaredSize, maxBytes) : Math.min(maxBytes, left);
     if (left <= 0 || wanted > left) return 0;
-    inFlightBytes.set(userId, userInFlightBytes(userId) + wanted);
+    inFlightBytes.set(userId, countUserInFlightBytes(userId) + wanted);
     return wanted;
   });
 }
@@ -123,19 +123,19 @@ export async function saveMedia(
     declaredSize,
   }: { mime: string; maxBytes: number; requestUrl?: string; declaredSize?: number }
 ): Promise<StoredMedia> {
-  const type = mediaTypeForMime(mime);
+  const type = findMediaTypeByMime(mime);
   if (!type) throw new MediaError(`Unsupported file type: ${mime || 'unknown'}.`, 415);
 
-  const quota = maxUserBytes();
+  const quota = getMaxUserBytes();
   const declared = declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : undefined;
   const reserved = await reserve(userId, quota, maxBytes, declared);
   if (reserved === 0) {
     await body.cancel().catch(() => {});
-    throw new MediaError(quotaMessage(quota), 413);
+    throw new MediaError(buildQuotaMessage(quota), 413);
   }
 
   try {
-    const ref = { id: newMediaId(), ext: type.ext };
+    const ref = { id: generateMediaId(), ext: type.ext };
     // The stream may not write more than was reserved for it.
     const size = await writeMediaFile(ref, body, {
       mime: type.mime,
@@ -145,7 +145,7 @@ export async function saveMedia(
           ? undefined
           : declared !== undefined
             ? 'The file is larger than the size it was sent with.'
-            : quotaMessage(quota),
+            : buildQuotaMessage(quota),
     });
     let recorded: boolean;
     try {
@@ -157,10 +157,10 @@ export async function saveMedia(
     }
     if (!recorded) {
       await deleteMediaFiles([ref]).catch(() => {});
-      throw new MediaError(quotaMessage(quota), 413);
+      throw new MediaError(buildQuotaMessage(quota), 413);
     }
     logger.info('Stored media', { id: ref.id, userId, mime: type.mime, size });
-    return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: mediaPublicUrl(ref, requestUrl) };
+    return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: buildMediaPublicUrl(ref, requestUrl) };
   } finally {
     release(userId, reserved);
   }
@@ -173,7 +173,7 @@ export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { use
     [ref.id, ref.ext]
   );
   const row = rows[0];
-  const type = row && mediaTypeForExt(row.ext);
+  const type = row && findMediaTypeByExt(row.ext);
   if (!row || !type) return null;
   return {
     id: row.id,
@@ -181,7 +181,7 @@ export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { use
     mime: row.mime,
     size: Number(row.size),
     resourceType: type.resourceType,
-    publicUrl: mediaPublicUrl(row),
+    publicUrl: buildMediaPublicUrl(row),
     userId: row.user_id,
   };
 }

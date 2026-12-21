@@ -1,11 +1,11 @@
 jest.mock('axios');
-jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').memoryBucket());
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import axios from 'axios';
 import type { Pool } from 'pg';
 import { FacebookPublisher, type FacebookPageToken } from '@/lib/publishers/facebook';
 import type { MediaFile } from '@/types/interfaces';
-import { clearBucket, mediaUrl, storeMedia } from '../helpers/memoryBucket';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
@@ -15,7 +15,7 @@ const video: MediaFile = {
   buffer: Buffer.from('video'),
   filename: 'launch.mp4',
   mimetype: 'video/mp4',
-  thumbnailUrl: mediaUrl('thumb1'),
+  thumbnailUrl: buildMediaUrl('thumb1'),
 };
 
 describe('FacebookPublisher video thumbnails', () => {
