@@ -260,7 +260,7 @@ export default function PrivacyPage() {
           <strong>Media storage:</strong> uploaded images and videos are stored on our own server under a random,
           unguessable address, so the social media platforms the user publishes to can fetch them. Files no draft or
           retryable post still uses are deleted after a few days, and all of a user&apos;s files when they delete their
-          account. Media uploaded before this change may still be stored at Cloudinary Ltd. until it is deleted.
+          account.
         </li>
         <li>
           <strong>Sign-in (OAuth):</strong> Google, GitHub, Discord.

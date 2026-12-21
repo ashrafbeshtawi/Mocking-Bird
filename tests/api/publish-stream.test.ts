@@ -9,7 +9,7 @@ jest.mock('@/lib/publish/validators/requestValidator', () => ({
 }));
 
 jest.mock('@/lib/publish/validators/mediaValidator', () => ({
-  processCloudinaryMedia: jest.fn(),
+  readMediaFiles: jest.fn(),
 }));
 
 jest.mock('@/lib/publish/services/tokenService', () => ({
@@ -61,7 +61,7 @@ const parsedData = {
   youtubeTitle: '',
   tiktokAccounts: [],
   tiktokSettings: null,
-  cloudinaryMedia: [],
+  media: [],
   contentSelection: undefined,
 };
 

@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
 import { fetchMedia } from '@/lib/media/files';
 import { GOOGLE_REVOKE_URL, GOOGLE_TOKEN_URL, YOUTUBE_TITLE_MAX } from '@/lib/youtube';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
@@ -28,7 +28,7 @@ export interface YouTubePublishOptions {
   title: string;
   /** The post text, used as the video's description. */
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface YouTubePublishResult {
@@ -131,7 +131,7 @@ export class YouTubePublisher {
     token: YouTubeChannelToken,
     options: YouTubePublishOptions
   ): Promise<{ videoId: string; warning?: string }> {
-    const media = options.cloudinaryMedia ?? [];
+    const media = options.media ?? [];
     const videos = media.filter((m) => m.resourceType === 'video');
     if (videos.length !== 1 || media.length !== 1) {
       throw new Error('YouTube uploads take exactly one video.');

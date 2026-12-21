@@ -25,6 +25,14 @@ export function storeObject(key: string, bytes: Uint8Array, lastModified = Date.
   objects.set(key, { bytes, mime, lastModified });
 }
 
+/** Public URL of a test media file; `name` is padded to a 22-character id. */
+export const mediaUrl = (name: string, ext = 'jpg') => `https://mb.example/media/${name.padEnd(22, '0')}.${ext}`;
+
+/** Stores `bytes` as the file behind a media URL. */
+export function storeMedia(url: string, bytes: string | Uint8Array) {
+  storeObject(url.slice(url.lastIndexOf('/') + 1), typeof bytes === 'string' ? Buffer.from(bytes) : bytes);
+}
+
 export const memoryBucket = () => ({
   putObject: jest.fn(async (key: string, filePath: string, mime: string) => {
     storeObject(key, new Uint8Array(await readFile(filePath)), Date.now(), mime);

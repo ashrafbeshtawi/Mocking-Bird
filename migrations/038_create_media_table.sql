@@ -1,6 +1,6 @@
--- Uploaded media stored on our own server (MEDIA_DIR), one row per file
--- `<id>.<ext>`. Records the owner so account deletion removes the user's files,
--- and the upload time for the periodic cleanup of unreferenced files.
+-- Uploaded media in the S3 media bucket, one row per object `<id>.<ext>`.
+-- Records the owner so account deletion removes the user's files, and the
+-- upload time for the periodic cleanup of unreferenced files.
 CREATE TABLE IF NOT EXISTS media (
     id TEXT PRIMARY KEY,
     user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,

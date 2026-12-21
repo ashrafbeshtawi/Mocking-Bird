@@ -18,28 +18,41 @@ describe('hasAnyDestination', () => {
   });
 });
 
-describe('parsePublishRequest media thumbnails', () => {
-  const thumbnail = { publicId: 'thumb1', publicUrl: 'https://res.cloudinary.com/thumb1.jpg' };
+describe('parsePublishRequest media', () => {
+  const thumbnail = { publicId: 'thumb1', publicUrl: `https://mb.example/media/${'t'.repeat(22)}.jpg` };
   const item = (resourceType: 'image' | 'video', extra: object) => ({
     publicId: 'm1',
-    publicUrl: 'https://res.cloudinary.com/m1',
+    publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`,
     resourceType,
     ...extra,
   });
 
   it('keeps the thumbnail of a video', async () => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [item('video', { thumbnail })] });
+    const { media } = await parsed({ media: [item('video', { thumbnail })] });
 
-    expect(cloudinaryMedia[0].thumbnail).toEqual(thumbnail);
+    expect(media[0].thumbnail).toEqual(thumbnail);
   });
 
   it.each([
     ['an image', item('image', { thumbnail })],
     ['a video with a malformed thumbnail', item('video', { thumbnail: { publicUrl: 42 } })],
-  ])('drops the thumbnail of %s', async (_case, media) => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [media] });
+  ])('drops the thumbnail of %s', async (_case, input) => {
+    const { media } = await parsed({ media: [input] });
 
-    expect(cloudinaryMedia).toHaveLength(1);
-    expect(cloudinaryMedia[0]).not.toHaveProperty('thumbnail');
+    expect(media).toHaveLength(1);
+    expect(media[0]).not.toHaveProperty('thumbnail');
+  });
+});
+
+describe('parsePublishRequest media URLs', () => {
+  const item = { publicId: 'm1', publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`, resourceType: 'video', originalFilename: 'clip.mp4' };
+
+  it.each([
+    ['a file on another host', { ...item, publicUrl: 'https://cdn.example/clip.mp4' }],
+    ['a thumbnail on another host', { ...item, thumbnail: { publicId: 't1', publicUrl: 'https://cdn.example/t1.jpg' } }],
+  ])('refuses %s', async (_case, input) => {
+    const result = await parsePublishRequest({ text: 'hi', media: [input] });
+
+    expect(result).toEqual({ success: false, error: 'Media "clip.mp4" is not a file uploaded to Mockingbird.' });
   });
 });

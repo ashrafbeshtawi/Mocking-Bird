@@ -103,8 +103,7 @@ export function mediaPublicUrl(ref: MediaFileRef, requestUrl?: string): string {
 
 /**
  * The media file a URL points to, when it is one of ours: a /media/<id>.<ext> path
- * on our public origin (any origin when NEXTAUTH_URL is not set). Everything else,
- * old Cloudinary URLs included, is null and handled as a remote URL.
+ * on our public origin (any origin when NEXTAUTH_URL is not set). Any other URL is null.
  */
 export function ownMediaFromUrl(url: string): MediaFileRef | null {
   let parsed: URL;
@@ -140,25 +139,14 @@ export function getMediaObject(
   return getObject(mediaKey(ref), options);
 }
 
-/** The bytes of one of our media URLs, read from the bucket; null for any other URL. */
-export async function readOwnMedia(url: string): Promise<{ buffer: Buffer; mime: string } | null> {
-  const ref = ownMediaFromUrl(url);
-  if (!ref) return null;
-  const response = await getMediaObject(ref);
-  if (!response.ok) {
-    await response.body?.cancel();
-    throw new Error(`Media file ${mediaKey(ref)} could not be read (${response.status})`);
-  }
-  return { buffer: Buffer.from(await response.arrayBuffer()), mime: mediaTypeForExt(ref.ext)!.mime };
-}
-
 /**
- * Like fetch(url), but our own media is read from the bucket instead of being
- * downloaded from our public URL. Old Cloudinary (and any other) URLs are fetched as before.
+ * One of our media URLs, read from the bucket rather than downloaded from our
+ * public URL: 200 with the file's type, or the bucket's error status. Throws for
+ * any other URL, so the server never downloads from a URL a client sent.
  */
 export async function fetchMedia(url: string): Promise<Response> {
   const ref = ownMediaFromUrl(url);
-  if (!ref) return fetch(url);
+  if (!ref) throw new Error(`${url} is not a media file uploaded to Mockingbird`);
   const response = await getMediaObject(ref);
   if (!response.ok) {
     await response.body?.cancel();

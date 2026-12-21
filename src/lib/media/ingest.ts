@@ -142,7 +142,7 @@ async function downloadIntoStore(
 
 /**
  * The stored file for a URL: one of ours is reused as it is (no copy), anything
- * else is downloaded. Old Cloudinary URLs are copied over like any remote URL.
+ * else is downloaded.
  */
 async function storeUrl(userId: number, url: string, options: { thumbnail?: boolean } = {}): Promise<StoredMedia> {
   const own = ownMediaFromUrl(url);

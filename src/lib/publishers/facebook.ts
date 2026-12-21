@@ -4,7 +4,7 @@ import { Pool } from 'pg';
 import FormData from 'form-data';
 import { MediaFile } from '@/types/interfaces';
 import { createLogger } from '@/lib/logger';
-import { readOwnMedia } from '@/lib/media/files';
+import { fetchMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
 const logger = createLogger('FacebookPublisher');
@@ -157,9 +157,11 @@ export class FacebookPublisher {
       await retryThumbnail(
         async () => {
           try {
-            // Our own thumbnails are read from the media bucket; older (Cloudinary) ones are downloaded
-            const image = (await readOwnMedia(thumbnailUrl))?.buffer ??
-              Buffer.from((await axios.get<ArrayBuffer>(thumbnailUrl, { responseType: 'arraybuffer' })).data);
+            const stored = await fetchMedia(thumbnailUrl);
+            if (!stored.ok) {
+              throw new ThumbnailError(`Could not read the thumbnail (HTTP ${stored.status})`, isRetryableStatus(stored.status));
+            }
+            const image = Buffer.from(await stored.arrayBuffer());
             const formData = new FormData();
             formData.append('source', image, { filename: 'thumbnail.jpg', contentType: 'image/jpeg' });
             formData.append('is_preferred', 'true');
@@ -167,6 +169,7 @@ export class FacebookPublisher {
               headers: { ...formData.getHeaders(), Authorization: `Bearer ${accessToken}` },
             });
           } catch (error) {
+            if (error instanceof ThumbnailError) throw error;
             const status = axios.isAxiosError(error) ? error.response?.status : undefined;
             // No response at all is a network failure, worth another try
             throw new ThumbnailError(errorMessage(error), status === undefined || isRetryableStatus(status));

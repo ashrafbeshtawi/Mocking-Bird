@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateUserId, validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, savePublishReport, determinePublishStatus, extractPublishDestinations } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ProgressCallback, type AccountProgressCallback, type AccountProgress } from '@/lib/publish/orchestrator';
@@ -85,11 +85,11 @@ export async function POST(req: NextRequest) {
         return;
       }
 
-      const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, cloudinaryMedia, contentSelection } = parseResult.data;
+      const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, media, contentSelection } = parseResult.data;
       reportLogger.add(`Request payload parsed`);
 
       // Validate text content
-      const textValidation = validateTextContent(text, cloudinaryMedia.length > 0, hasAnyDestination(parseResult.data));
+      const textValidation = validateTextContent(text, media.length > 0, hasAnyDestination(parseResult.data));
       if (!textValidation.success) {
         await sendEvent('error', { message: textValidation.error });
         return;
@@ -109,13 +109,13 @@ export async function POST(req: NextRequest) {
         totalSteps: STEPS.PREPARING_MEDIA.total
       });
 
-      // Process Cloudinary media (download for Facebook/Twitter)
+      // Read the media files from the bucket for Facebook and X
       const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
       const mediaResult = needsDownload
-        ? await processCloudinaryMedia(cloudinaryMedia, reportLogger)
-        : { files: [], errors: [], totalFiles: cloudinaryMedia.length, allFailed: false };
+        ? await readMediaFiles(media, reportLogger)
+        : { files: [], errors: [], totalFiles: media.length, allFailed: false };
 
-      if (needsDownload && mediaResult.allFailed && cloudinaryMedia.length > 0) {
+      if (needsDownload && mediaResult.allFailed && media.length > 0) {
         await sendEvent('error', { message: 'Failed to process media files' });
         return;
       }
@@ -179,7 +179,7 @@ export async function POST(req: NextRequest) {
         pool,
         text: text.trim(),
         mediaFiles: mediaResult.files,
-        cloudinaryMedia,
+        media,
         facebookTokens,
         twitterTokens,
         instagramFeedTokens,
@@ -197,7 +197,7 @@ export async function POST(req: NextRequest) {
       });
 
       const { successful, failed } = publishResult;
-      const contentToStore = text + (cloudinaryMedia.length > 0 ? ` [${cloudinaryMedia.length} media files attached]` : '');
+      const contentToStore = text + (media.length > 0 ? ` [${media.length} media files attached]` : '');
 
       await sendEvent('status', {
         step: 'finalizing',
@@ -211,7 +211,7 @@ export async function POST(req: NextRequest) {
       const destinations = extractPublishDestinations(successful, failed);
       await savePublishReport(pool, userId, contentToStore, reportLogger.getReport(), publishStatus, destinations, {
         text: text.trim(),
-        media: cloudinaryMedia,
+        media,
         youtubeTitle,
         tiktokSettings: tiktokAccounts.length > 0 ? tiktokSettings : null,
       });

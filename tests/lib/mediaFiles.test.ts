@@ -13,11 +13,10 @@ import {
   newMediaId,
   ownMediaFromUrl,
   parseMediaFileName,
-  readOwnMedia,
   sniffMime,
   writeMediaFile,
 } from '@/lib/media/files';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
 import { clearBucket, storedBytes, storedKeys, storeObject } from '../helpers/memoryBucket';
 
 const ID = 'AbCdEfGhIjKlMnOp_rSt-v';
@@ -87,7 +86,7 @@ describe('media URLs', () => {
 
   it('recognises our own media URLs only', () => {
     expect(ownMediaFromUrl(`https://mb.example/media/${ID}.mp4`)).toEqual({ id: ID, ext: 'mp4' });
-    expect(ownMediaFromUrl(`https://res.cloudinary.com/demo/video/upload/v1/${ID}.mp4`)).toBeNull();
+    expect(ownMediaFromUrl(`https://cdn.example/video/upload/v1/${ID}.mp4`)).toBeNull();
     expect(ownMediaFromUrl(`https://evil.example/media/${ID}.mp4`)).toBeNull();
     expect(ownMediaFromUrl(`https://mb.example/media/../${ID}.mp4`)).toBeNull(); // normalizes to /<id>.mp4
     expect(ownMediaFromUrl(`https://mb.example/media/x/../../etc/${ID}.mp4`)).toBeNull();
@@ -154,8 +153,8 @@ describe('reading our own media', () => {
     storeObject(`${ID}.jpg`, JPEG);
   });
 
-  it('reads our media from the bucket and fetches everything else', async () => {
-    const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(new Response('remote'));
+  it('reads our media from the bucket and refuses every other URL', async () => {
+    const fetchSpy = jest.spyOn(global, 'fetch');
 
     const own = await fetchMedia(`https://mb.example/media/${ID}.jpg`);
     expect(own.status).toBe(200);
@@ -166,20 +165,15 @@ describe('reading our own media', () => {
     const missing = await fetchMedia(`https://mb.example/media/${'Z'.repeat(22)}.jpg`);
     expect(missing.status).toBe(404);
 
-    await fetchMedia('https://res.cloudinary.com/demo/image/upload/old.jpg');
-    expect(fetchSpy).toHaveBeenCalledWith('https://res.cloudinary.com/demo/image/upload/old.jpg');
-  });
-
-  it('readOwnMedia returns null for other URLs', async () => {
-    expect((await readOwnMedia(`https://mb.example/media/${ID}.jpg`))?.buffer).toEqual(Buffer.from(JPEG));
-    expect(await readOwnMedia('https://res.cloudinary.com/demo/old.jpg')).toBeNull();
+    await expect(fetchMedia('https://cdn.example/old.jpg')).rejects.toThrow('not a media file uploaded to Mockingbird');
+    expect(fetchSpy).not.toHaveBeenCalled();
   });
 
   it('gives Facebook and X our files from the bucket, with their real type', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     jest.spyOn(console, 'log').mockImplementation(() => {});
 
-    const result = await processCloudinaryMedia([
+    const result = await readMediaFiles([
       {
         publicId: ID,
         publicUrl: `https://mb.example/media/${ID}.jpg`,

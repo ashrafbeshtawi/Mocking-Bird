@@ -114,7 +114,6 @@ Uploaded images and videos are stored by the app itself in an S3 bucket (Garage,
 - Facebook, X, LinkedIn and YouTube read the file from the bucket instead of downloading it from the public URL. MCP drafts with media URLs are downloaded into the same store.
 - Every 6 hours the app deletes files older than `MEDIA_RETENTION_DAYS` (default 7) that no draft and no retryable publish history entry uses, and objects without a record. Deleting an account deletes the user's files. The bucket itself has no expiry rule, because drafts keep their files for as long as they exist.
 - The quota reservations live in memory, so run one app instance. The bucket is not backed up: files are short-lived by design.
-- Drafts and history from before the media store can still hold `res.cloudinary.com` URLs; they keep working until they age out. `CLOUDINARY_URL` is optional and only used to delete those files when an account is deleted.
 
 ## 🧪 Tests
 

@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
 import { fetchMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 
@@ -22,7 +22,7 @@ export interface LinkedInAccountToken {
 
 export interface LinkedInPublishOptions {
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface LinkedInPublishResult {
@@ -98,7 +98,7 @@ export class LinkedInPublisher {
     if (new Date(token.expires_at) <= new Date()) {
       throw new Error('LinkedIn access has expired. Reconnect the account on the dashboard.');
     }
-    const media = options.cloudinaryMedia ?? [];
+    const media = options.media ?? [];
     const videos = media.filter((m) => m.resourceType === 'video');
     if (videos.length > 0 && media.length > 1) {
       throw new Error('LinkedIn posts can contain one video, without other media.');

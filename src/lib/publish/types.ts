@@ -10,12 +10,10 @@ export interface MediaThumbnail {
 
 /**
  * An uploaded media item, as the frontend sends it and drafts / publish history
- * store it. New uploads live in our media store (publicUrl
- * <NEXTAUTH_URL>/media/<id>.<ext>, publicId the id, format the extension); older
- * entries can still hold res.cloudinary.com URLs, which keep working. The name
- * (and the `cloudinaryMedia` request field) stays for compatibility with stored data.
+ * store it. The file is in our media store: publicUrl <NEXTAUTH_URL>/media/<id>.<ext>,
+ * publicId the id, format the extension.
  */
-export interface CloudinaryMediaInfo {
+export interface MediaInfo {
   publicId: string;
   publicUrl: string;
   resourceType: 'image' | 'video';
@@ -43,7 +41,7 @@ export interface PublishRequest {
   youtubeTitle: string;
   tiktokAccounts: string[];
   tiktokSettings: TikTokPostSettings;
-  cloudinaryMedia: CloudinaryMediaInfo[];
+  media: MediaInfo[];
   /** Per platform, which kinds of the post to send; a platform without an entry gets everything. */
   contentSelection: ContentSelection;
 }

@@ -25,7 +25,7 @@ npx jest tests/path.test.ts  # Run a single test
 - **UI:** Material-UI 7 + Tailwind CSS v4
 - **Database:** PostgreSQL via `pg` driver (no ORM)
 - **Auth:** NextAuth v5 beta (JWT strategy, Google/GitHub/Discord OAuth)
-- **Media:** own media store (`src/lib/media/`): uploads go through `/api/media/upload` into an S3 bucket (Garage, `src/lib/media/bucket.ts`), served publicly by the app at `/media/<id>.<ext>` with Range support, cleaned up periodically; older drafts/history may still hold Cloudinary URLs, which keep working
+- **Media:** own media store (`src/lib/media/`): uploads go through `/api/media/upload` into an S3 bucket (Garage, `src/lib/media/bucket.ts`), served publicly by the app at `/media/<id>.<ext>` with Range support, cleaned up periodically; publishing only accepts media from this store
 - **Testing:** Jest + ts-jest + React Testing Library
 - **Path alias:** `@/*` maps to `./src/*`
 

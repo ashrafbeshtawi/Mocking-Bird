@@ -7,7 +7,7 @@ import {
   ApiResponse,
   MediaProcessing
 } from '@/types/interfaces';
-import { PublishStatus, ReportLogger, type CloudinaryMediaInfo } from '../types';
+import { PublishStatus, ReportLogger, type MediaInfo } from '../types';
 import { createLogger } from '@/lib/logger';
 import type { TikTokPostSettings } from '@/lib/tiktok';
 import { PLATFORMS, type Platform } from '@/types/accounts';
@@ -165,7 +165,7 @@ export async function savePublishReport(
   status: PublishStatus,
   destinations: PublishDestination[] = [],
   /** The post as published; stored so failed destinations can be retried. */
-  post?: { text: string; media: CloudinaryMediaInfo[]; youtubeTitle: string; tiktokSettings: TikTokPostSettings | null }
+  post?: { text: string; media: MediaInfo[]; youtubeTitle: string; tiktokSettings: TikTokPostSettings | null }
 ): Promise<void> {
   const client = await pool.connect();
   try {
