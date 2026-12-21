@@ -231,13 +231,6 @@ describe('POST /api/media/upload', () => {
     expect(storedKeys()).toEqual([]);
   });
 
-  it('only takes JPEG thumbnails', async () => {
-    const png = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0]);
-
-    expect((await upload(png, { 'content-type': 'image/png' }, '?kind=thumbnail')).status).toBe(415);
-    expect((await upload(JPEG, { 'content-type': 'image/jpeg' }, '?kind=thumbnail')).status).toBe(201);
-  });
-
   it('removes the file again when it cannot be recorded', async () => {
     mockQuery.mockRejectedValueOnce(new Error('db down'));
 

@@ -115,7 +115,7 @@ describe('MediaUploader', () => {
       await user.upload(screen.getByTestId('thumbnail-input-v1'), jpeg());
 
       await waitFor(() => expect(onMediaChange).toHaveBeenCalledWith([{ ...video, thumbnail }]));
-      expect(mockUpload).toHaveBeenCalledWith(expect.any(File), undefined, { kind: 'thumbnail' });
+      expect(mockUpload).toHaveBeenCalledWith(expect.any(File));
     });
 
     it.each([

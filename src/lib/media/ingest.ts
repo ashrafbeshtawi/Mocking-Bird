@@ -4,8 +4,6 @@ import { createLogger } from '@/lib/logger';
 import type { DraftMedia } from '@/lib/drafts';
 import {
   MediaError,
-  THUMBNAIL_MAX_BYTES,
-  THUMBNAIL_MIME,
   getMediaObject,
   maxBytesFor,
   mediaTypeForMime,
@@ -21,6 +19,10 @@ import { findMedia, saveMedia, type StoredMedia } from './store';
 
 const logger = createLogger('MediaIngest');
 
+// Custom video thumbnails: JPEG, the one format every platform's cover accepts, and at
+// most YouTube's 2 MB.
+const THUMBNAIL_MIME = 'image/jpeg';
+const THUMBNAIL_MAX_BYTES = 2 * 1024 * 1024;
 const MAX_REDIRECTS = 3;
 const DOWNLOAD_TIMEOUT_MS = 10 * 60_000;
 

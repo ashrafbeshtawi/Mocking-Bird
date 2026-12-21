@@ -19,11 +19,8 @@ export interface MediaUploadResult {
  */
 export function uploadMedia(
   file: File,
-  onProgress?: (progress: number) => void,
-  options: { kind?: 'thumbnail' } = {}
+  onProgress?: (progress: number) => void
 ): Promise<MediaUploadResult> {
-  const url = options.kind ? `/api/media/upload?kind=${options.kind}` : '/api/media/upload';
-
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
 
@@ -49,7 +46,7 @@ export function uploadMedia(
     xhr.addEventListener('error', () => reject(new Error(`Network error while uploading ${file.name}`)));
     xhr.addEventListener('abort', () => reject(new Error(`Upload aborted for ${file.name}`)));
 
-    xhr.open('POST', url);
+    xhr.open('POST', '/api/media/upload');
     xhr.withCredentials = true;
     xhr.setRequestHeader('Content-Type', file.type || 'application/octet-stream');
     xhr.setRequestHeader('X-File-Name', encodeURIComponent(file.name));

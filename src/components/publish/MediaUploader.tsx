@@ -185,7 +185,7 @@ export function MediaUploader({ uploadedMedia, onMediaChange, onUploadingChange 
 
       setThumbnailUploadingFor(video.publicId);
       try {
-        const result = await uploadMedia(file, undefined, { kind: 'thumbnail' });
+        const result = await uploadMedia(file);
         setThumbnail(video.publicId, { publicId: result.publicId, publicUrl: result.publicUrl });
       } catch (error) {
         setUploadError(`Failed to upload the thumbnail: ${error instanceof Error ? error.message : 'Upload failed'}`);

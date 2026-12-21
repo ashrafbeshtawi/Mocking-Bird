@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import { getAuthUserId } from '@/lib/api-auth';
 import { createLogger } from '@/lib/logger';
 import { saveMedia } from '@/lib/media/store';
-import { MediaError, THUMBNAIL_MAX_BYTES, THUMBNAIL_MIME, maxBytesFor, mediaTypeForMime } from '@/lib/media/files';
+import { MediaError, maxBytesFor, mediaTypeForMime } from '@/lib/media/files';
 
 const logger = createLogger('MediaUploadAPI');
 
@@ -13,7 +13,8 @@ const MB = 1024 * 1024;
  *
  * The body is the raw file (not multipart), checked as it streams in; its
  * Content-Type is the file's type and `X-File-Name` (URI-encoded) its name.
- * `?kind=thumbnail` uploads a video's custom thumbnail (JPEG, max 2 MB).
+ * Only the app's own limits apply: a supported image or video type and its
+ * size limit (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB).
  *
  * The middleware does not run for this path (see src/middleware.ts): Next.js
  * would otherwise buffer the body for it and cut it off at 10 MB. The route
@@ -31,11 +32,7 @@ export async function POST(req: Request) {
     return NextResponse.json({ error: `Unsupported file type: ${mime || 'unknown'}. Upload an image or a video.` }, { status: 415 });
   }
 
-  const isThumbnail = new URL(req.url).searchParams.get('kind') === 'thumbnail';
-  if (isThumbnail && type.mime !== THUMBNAIL_MIME) {
-    return NextResponse.json({ error: 'Thumbnails must be JPEG images.' }, { status: 415 });
-  }
-  const maxBytes = isThumbnail ? THUMBNAIL_MAX_BYTES : maxBytesFor(type.resourceType);
+  const maxBytes = maxBytesFor(type.resourceType);
 
   const declaredSize = Number(req.headers.get('content-length'));
   if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {

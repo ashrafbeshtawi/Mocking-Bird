@@ -61,10 +61,6 @@ export function maxUserBytes(): number {
   return envMegabytes('MEDIA_MAX_USER_MB', 2048) * MB;
 }
 
-/** Custom video thumbnails: JPEG, at most YouTube's 2 MB. */
-export const THUMBNAIL_MIME = 'image/jpeg';
-export const THUMBNAIL_MAX_BYTES = 2 * MB;
-
 // 16 random bytes as base64url: 22 characters, 128 bits, not guessable.
 const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
 const FILE_NAME_PATTERN = /^([A-Za-z0-9_-]{22})\.([a-z0-9]{2,5})$/;
