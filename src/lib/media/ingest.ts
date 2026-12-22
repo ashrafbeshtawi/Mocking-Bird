@@ -7,6 +7,7 @@ import {
   getMediaObject,
   getMaxBytes,
   findMediaTypeByMime,
+  isOwnMediaUrl,
   parseOwnMediaUrl,
   sniffMime,
 } from './files';
@@ -147,8 +148,8 @@ async function downloadIntoStore(
  * else is downloaded.
  */
 async function storeUrl(userId: number, url: string, options: { thumbnail?: boolean } = {}): Promise<StoredMedia> {
-  const own = parseOwnMediaUrl(url);
-  if (own) {
+  if (isOwnMediaUrl(url)) {
+    const own = parseOwnMediaUrl(url);
     const existing = await findMedia(own);
     if (!existing) throw new Error('this media file no longer exists');
     if (options.thumbnail && existing.mime !== THUMBNAIL_MIME) throw new Error('thumbnails must be JPEG images');

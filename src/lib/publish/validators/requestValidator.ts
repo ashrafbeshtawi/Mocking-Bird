@@ -1,5 +1,5 @@
 import { PublishRequest, MediaInfo, MediaThumbnail } from '../types';
-import { isOwnMediaUrl } from '@/lib/media/files';
+import { parseOwnMediaUrl } from '@/lib/media/files';
 import { parseContentSelection } from '../contentRules';
 import { youtubeTitleError } from '@/lib/youtube';
 import { parseTikTokSettings, tiktokSettingsError } from '@/lib/tiktok';
@@ -161,8 +161,11 @@ function validateMedia(media: unknown[]): ValidationResult<MediaInfo[]> {
         (mediaItem.resourceType === 'image' || mediaItem.resourceType === 'video')
       ) {
         const thumbnail = parseThumbnail(mediaItem);
-        if (!isOwnMediaUrl(mediaItem.publicUrl) || (thumbnail && !isOwnMediaUrl(thumbnail.publicUrl))) {
-          return { success: false, error: `Media "${mediaItem.originalFilename || mediaItem.publicUrl}" is not a file uploaded to Mockingbird.` };
+        try {
+          parseOwnMediaUrl(mediaItem.publicUrl);
+          if (thumbnail) parseOwnMediaUrl(thumbnail.publicUrl);
+        } catch (error) {
+          return { success: false, error: `Media "${mediaItem.originalFilename || mediaItem.publicUrl}": ${(error as Error).message}` };
         }
         validMedia.push({
           publicId: mediaItem.publicId,

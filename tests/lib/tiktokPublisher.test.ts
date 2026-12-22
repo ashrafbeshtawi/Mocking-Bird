@@ -214,7 +214,9 @@ describe('TikTokPublisher', () => {
         [account(3_600_000)]
       );
 
-      expect(old.failed[0].error.message).toBe('TikTok photo posts need images uploaded to MockingBird. Upload old.jpg again.');
+      expect(old.failed[0].error.message).toBe(
+        'https://cdn.example/old.jpg is not a media URL of this app (https://mb.example/media/<id>.<ext>)'
+      );
       expect(png.failed[0].error.message).toMatch(/JPEG or WebP images only/);
       expect(fetchMock).not.toHaveBeenCalled();
     });

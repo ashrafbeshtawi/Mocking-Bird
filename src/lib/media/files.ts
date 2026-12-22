@@ -2,7 +2,7 @@ import { randomBytes } from 'crypto';
 import { open, unlink } from 'fs/promises';
 import os from 'os';
 import path from 'path';
-import { deleteObject, getObject, listObjects, putObject } from './bucket';
+import { deleteObject, getObject, putObject } from './bucket';
 
 /**
  * Uploaded media lives in our own S3 bucket (bucket.ts): one object per upload,
@@ -73,10 +73,12 @@ export interface MediaFileRef {
   ext: string;
 }
 
-/** `<id>.<ext>` when it is exactly a media file name we could have written, otherwise null. */
-export function parseMediaFileName(name: string): MediaFileRef | null {
+/** `<id>.<ext>` of a media file name we could have written. Throws for any other name. */
+export function parseMediaFileName(name: string): MediaFileRef {
   const match = FILE_NAME_PATTERN.exec(name);
-  if (!match || !findMediaTypeByExt(match[2])) return null;
+  if (!match || !findMediaTypeByExt(match[2])) {
+    throw new Error(`"${name}" is not a media file name (<22-character id>.<${MEDIA_TYPES.map((t) => t.ext).join('|')}>)`);
+  }
   return { id: match[1], ext: match[2] };
 }
 
@@ -88,42 +90,36 @@ export function buildMediaKey({ id, ext }: MediaFileRef): string {
   return `${id}.${ext}`;
 }
 
-/** Public base URL of the app (NEXTAUTH_URL), falling back to the request's origin. */
-function resolvePublicBase(requestUrl?: string): string {
-  return process.env.NEXTAUTH_URL || requestUrl || 'http://localhost:3000';
+/** Public base URL of the app (NEXTAUTH_URL). Throws when it is not set. */
+function resolvePublicBase(): string {
+  const base = process.env.NEXTAUTH_URL;
+  if (!base) throw new Error('NEXTAUTH_URL is not set; media URLs are built on it');
+  return base;
+}
+
+/** Start of every public media URL, e.g. https://mockingbird.datenflow.de/media/ */
+function buildMediaUrlPrefix(): string {
+  return new URL(MEDIA_PATH_PREFIX, resolvePublicBase()).href;
 }
 
 /** Public URL of a media file, e.g. https://mockingbird.datenflow.de/media/<id>.mp4 */
-export function buildMediaPublicUrl(ref: MediaFileRef, requestUrl?: string): string {
-  return new URL(`${MEDIA_PATH_PREFIX}${ref.id}.${ref.ext}`, resolvePublicBase(requestUrl)).toString();
+export function buildMediaPublicUrl(ref: MediaFileRef): string {
+  return buildMediaUrlPrefix() + buildMediaKey(ref);
 }
+
+/** Whether a URL starts with our public media prefix; parseOwnMediaUrl checks the rest. */
+export const isOwnMediaUrl = (url: string): boolean => url.startsWith(buildMediaUrlPrefix());
 
 /**
- * The media file a URL points to, when it is one of ours: a /media/<id>.<ext> path
- * on our public origin (any origin when NEXTAUTH_URL is not set). Any other URL is null.
+ * The media file one of our media URLs points to. The URL must be exactly what
+ * buildMediaPublicUrl builds: our media prefix, then `<id>.<ext>`. Throws for any
+ * other URL.
  */
-export function parseOwnMediaUrl(url: string): MediaFileRef | null {
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    return null;
-  }
-  if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return null;
-  if (parsed.username || parsed.password || parsed.search || parsed.hash) return null;
-  const base = process.env.NEXTAUTH_URL;
-  if (base) {
-    try {
-      if (new URL(base).origin !== parsed.origin) return null;
-    } catch {
-      return null;
-    }
-  }
-  if (!parsed.pathname.startsWith(MEDIA_PATH_PREFIX)) return null;
-  return parseMediaFileName(parsed.pathname.slice(MEDIA_PATH_PREFIX.length));
+export function parseOwnMediaUrl(url: string): MediaFileRef {
+  const prefix = buildMediaUrlPrefix();
+  if (!url.startsWith(prefix)) throw new Error(`${url} is not a media URL of this app (${prefix}<id>.<ext>)`);
+  return parseMediaFileName(url.slice(prefix.length));
 }
-
-export const isOwnMediaUrl = (url: string): boolean => parseOwnMediaUrl(url) !== null;
 
 /**
  * The bucket's answer for a stored file: 200 with the bytes, 206 or 416 for a
@@ -143,7 +139,6 @@ export function getMediaObject(
  */
 export async function fetchMedia(url: string): Promise<Response> {
   const ref = parseOwnMediaUrl(url);
-  if (!ref) throw new Error(`${url} is not a media file uploaded to Mockingbird`);
   const response = await getMediaObject(ref);
   if (!response.ok) {
     await response.body?.cancel();
@@ -155,13 +150,6 @@ export async function fetchMedia(url: string): Promise<Response> {
   return new Response(response.body, { status: 200, headers });
 }
 
-/** Every media file in the bucket with its upload time; objects we did not write are left out. */
-export async function listMediaFiles(): Promise<Array<{ ref: MediaFileRef; lastModified: number }>> {
-  return (await listObjects()).flatMap(({ key, lastModified }) => {
-    const ref = parseMediaFileName(key);
-    return ref ? [{ ref, lastModified }] : [];
-  });
-}
 
 /** An upload that cannot be stored; `status` is the HTTP status to answer with. */
 export class MediaError extends Error {

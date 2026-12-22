@@ -100,30 +100,3 @@ export async function deleteObject(key: string): Promise<void> {
   if (!response.ok && response.status !== 404) throw await buildS3Error('DELETE', key, response);
   await response.body?.cancel();
 }
-
-const unescapeXml = (s: string) =>
-  s.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&apos;/g, "'").replace(/&amp;/g, '&');
-
-/** Every object in the bucket with its upload time (ms since epoch). */
-export async function listObjects(): Promise<Array<{ key: string; lastModified: number }>> {
-  const { send } = buildBucketClient();
-  const objects: Array<{ key: string; lastModified: number }> = [];
-  let token: string | undefined;
-  do {
-    const query = new URLSearchParams({ 'list-type': '2' });
-    if (token) query.set('continuation-token', token);
-    const response = await send(`?${query}`);
-    if (!response.ok) throw await buildS3Error('LIST', '', response);
-    const xml = await response.text();
-    // ponytail: regex over ListObjectsV2 XML; enough for our own flat keys, use an XML parser if keys get structure
-    for (const [, entry] of xml.matchAll(/<Contents>([\s\S]*?)<\/Contents>/g)) {
-      const key = /<Key>([\s\S]*?)<\/Key>/.exec(entry)?.[1];
-      const lastModified = Date.parse(/<LastModified>([\s\S]*?)<\/LastModified>/.exec(entry)?.[1] ?? '');
-      if (key) objects.push({ key: unescapeXml(key), lastModified });
-    }
-    token = /<IsTruncated>true<\/IsTruncated>/.test(xml)
-      ? unescapeXml(/<NextContinuationToken>([\s\S]*?)<\/NextContinuationToken>/.exec(xml)?.[1] ?? '') || undefined
-      : undefined;
-  } while (token);
-  return objects;
-}

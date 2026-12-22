@@ -74,9 +74,6 @@ function checkPhotos(photos: MediaInfo[]): void {
   }
   for (const photo of photos) {
     const ref = parseOwnMediaUrl(photo.publicUrl);
-    if (!ref) {
-      throw new Error(`TikTok photo posts need images uploaded to MockingBird. Upload ${photo.originalFilename} again.`);
-    }
     if (!TIKTOK_PHOTO_FORMATS.includes(ref.ext)) {
       throw new Error(`TikTok photo posts take JPEG or WebP images only, and ${photo.originalFilename} is not one.`);
     }

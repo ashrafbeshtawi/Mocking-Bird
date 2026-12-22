@@ -48,5 +48,4 @@ export const createMemoryBucket = () => ({
   deleteObject: jest.fn(async (key: string) => {
     objects.delete(key);
   }),
-  listObjects: jest.fn(async () => [...objects].map(([key, { lastModified }]) => ({ key, lastModified }))),
 });

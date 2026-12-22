@@ -5,7 +5,6 @@ import os from 'os';
 import path from 'path';
 import {
   fetchMedia,
-  listMediaFiles,
   matchesSignature,
   buildMediaKey,
   buildMediaPublicUrl,
@@ -62,20 +61,13 @@ describe('media ids and file names', () => {
     `..%2F${ID}.jpg`,
     `${ID}.jpg/..`,
   ])('rejects %s', (name) => {
-    expect(parseMediaFileName(name)).toBeNull();
+    expect(() => parseMediaFileName(name)).toThrow(`"${name}" is not a media file name`);
   });
 
   it('only builds bucket keys for valid references', () => {
     expect(buildMediaKey({ id: ID, ext: 'jpg' })).toBe(`${ID}.jpg`);
     expect(() => buildMediaKey({ id: '../x', ext: 'jpg' })).toThrow('Invalid media file reference');
     expect(() => buildMediaKey({ id: ID, ext: 'sh' })).toThrow('Invalid media file reference');
-  });
-
-  it('lists only the media files in the bucket', async () => {
-    storeObject(`${ID}.jpg`, JPEG, 1000);
-    storeObject('README.txt', JPEG);
-
-    expect(await listMediaFiles()).toEqual([{ ref: { id: ID, ext: 'jpg' }, lastModified: 1000 }]);
   });
 });
 
@@ -84,17 +76,32 @@ describe('media URLs', () => {
     expect(buildMediaPublicUrl({ id: ID, ext: 'mp4' })).toBe(`https://mb.example/media/${ID}.mp4`);
   });
 
-  it('recognises our own media URLs only', () => {
-    expect(parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4`)).toEqual({ id: ID, ext: 'mp4' });
-    expect(parseOwnMediaUrl(`https://cdn.example/video/upload/v1/${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl(`https://evil.example/media/${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl(`https://mb.example/media/../${ID}.mp4`)).toBeNull(); // normalizes to /<id>.mp4
-    expect(parseOwnMediaUrl(`https://mb.example/media/x/../../etc/${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl(`https://mb.example/media/%2E%2E%2F${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4?x=1`)).toBeNull();
-    expect(parseOwnMediaUrl(`https://user:pw@mb.example/media/${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl(`file:///media/${ID}.mp4`)).toBeNull();
-    expect(parseOwnMediaUrl('not a url')).toBeNull();
+  it('throws without NEXTAUTH_URL', () => {
+    delete process.env.NEXTAUTH_URL;
+    expect(() => buildMediaPublicUrl({ id: ID, ext: 'mp4' })).toThrow('NEXTAUTH_URL is not set');
+    expect(() => parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4`)).toThrow('NEXTAUTH_URL is not set');
+  });
+
+  it('parses the URLs it builds', () => {
+    expect(parseOwnMediaUrl(buildMediaPublicUrl({ id: ID, ext: 'mp4' }))).toEqual({ id: ID, ext: 'mp4' });
+  });
+
+  it.each([
+    `https://cdn.example/video/upload/v1/${ID}.mp4`,
+    `https://evil.example/media/${ID}.mp4`,
+    `http://mb.example/media/${ID}.mp4`,
+    `https://mb.example:8443/media/${ID}.mp4`,
+    `https://user:pw@mb.example/media/${ID}.mp4`,
+    `https://mb.example/media/../${ID}.mp4`,
+    `https://mb.example/media/x/../../etc/${ID}.mp4`,
+    `https://mb.example/media/%2E%2E%2F${ID}.mp4`,
+    `https://mb.example/media/${ID}.mp4?x=1`,
+    `https://mb.example/media/${ID}.mp4#x`,
+    `https://mb.example/media/${ID}.php`,
+    `file:///media/${ID}.mp4`,
+    'not a url',
+  ])('throws for %s', (url) => {
+    expect(() => parseOwnMediaUrl(url)).toThrow(/is not a media (URL of this app|file name)/);
   });
 });
 
@@ -165,7 +172,7 @@ describe('reading our own media', () => {
     const missing = await fetchMedia(`https://mb.example/media/${'Z'.repeat(22)}.jpg`);
     expect(missing.status).toBe(404);
 
-    await expect(fetchMedia('https://cdn.example/old.jpg')).rejects.toThrow('not a media file uploaded to Mockingbird');
+    await expect(fetchMedia('https://cdn.example/old.jpg')).rejects.toThrow('is not a media URL of this app');
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

@@ -53,6 +53,9 @@ describe('parsePublishRequest media URLs', () => {
   ])('refuses %s', async (_case, input) => {
     const result = await parsePublishRequest({ text: 'hi', media: [input] });
 
-    expect(result).toEqual({ success: false, error: 'Media "clip.mp4" is not a file uploaded to Mockingbird.' });
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/^Media "clip\.mp4": https:\/\/cdn\.example\/\S+ is not a media URL of this app/),
+    });
   });
 });

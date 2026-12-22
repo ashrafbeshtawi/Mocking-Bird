@@ -120,9 +120,8 @@ export async function saveMedia(
   {
     mime,
     maxBytes,
-    requestUrl,
     declaredSize,
-  }: { mime: string; maxBytes: number; requestUrl?: string; declaredSize?: number }
+  }: { mime: string; maxBytes: number; declaredSize?: number }
 ): Promise<StoredMedia> {
   const type = findMediaTypeByMime(mime);
   if (!type) throw new MediaError(`Unsupported file type: ${mime || 'unknown'}.`, 415);
@@ -161,7 +160,7 @@ export async function saveMedia(
       throw new MediaError(buildQuotaMessage(quota), 413);
     }
     logger.info('Stored media', { id: ref.id, userId, mime: type.mime, size });
-    return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: buildMediaPublicUrl(ref, requestUrl) };
+    return { ...ref, mime: type.mime, size, resourceType: type.resourceType, publicUrl: buildMediaPublicUrl(ref) };
   } finally {
     release(userId, reserved);
   }

@@ -1,5 +1,5 @@
 import { createLogger } from '@/lib/logger';
-import { getMediaObject, findMediaTypeByExt, parseMediaFileName } from '@/lib/media/files';
+import { getMediaObject, findMediaTypeByExt, parseMediaFileName, type MediaFileRef } from '@/lib/media/files';
 
 /**
  * GET/HEAD /media/<id>.<ext> — serves an uploaded file to anyone (the platforms
@@ -19,8 +19,12 @@ const respondWithText = (status: number, text: string) => new Response(text, { s
 
 async function serve(req: Request, { params }: Params, method: 'GET' | 'HEAD'): Promise<Response> {
   const file = (await params).file;
-  const ref = parseMediaFileName(file);
-  if (!ref) return respondWithText(404, 'Not found');
+  let ref: MediaFileRef;
+  try {
+    ref = parseMediaFileName(file);
+  } catch {
+    return respondWithText(404, 'Not found');
+  }
 
   let stored: Response;
   try {
