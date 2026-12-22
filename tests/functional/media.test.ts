@@ -78,6 +78,20 @@ describe('media store', () => {
     expect((await fetchPage('/media/AAAAAAAAAAAAAAAAAAAAAA.png')).status).toBe(404);
   });
 
+  it('drops the records of files older than 7 days before an upload', async () => {
+    const expiredId = 'ExpiredExpiredExpired0';
+    await db.query(
+      `INSERT INTO media (id, user_id, ext, mime, size, created_at)
+       VALUES ($1, $2, 'png', 'image/png', 1, NOW() - INTERVAL '8 days')`,
+      [expiredId, userId]
+    );
+
+    expect((await upload(png, 'image/png')).status).toBe(201);
+
+    const { rows } = await db.query('SELECT id FROM media WHERE id = $1', [expiredId]);
+    expect(rows).toEqual([]);
+  });
+
   it('deletes the files with the account', async () => {
     const owner = (await db.query(`INSERT INTO users (name, email) VALUES ('Media Owner', $1) RETURNING id`, [`media-owner-${Date.now()}@example.com`]))
       .rows[0].id;
