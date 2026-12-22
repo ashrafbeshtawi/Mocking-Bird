@@ -1,3 +1,4 @@
+import { cleanUpMedia } from '@/lib/media/cleanup';
 import { authedFetch, db, fetchPage } from './helpers';
 
 // The production image stores uploads in the Garage bucket of compose.yaml and
@@ -78,18 +79,22 @@ describe('media store', () => {
     expect((await fetchPage('/media/AAAAAAAAAAAAAAAAAAAAAA.png')).status).toBe(404);
   });
 
-  it('drops the records of files older than 7 days before an upload', async () => {
-    const expiredId = 'ExpiredExpiredExpired0';
-    await db.query(
-      `INSERT INTO media (id, user_id, ext, mime, size, created_at)
-       VALUES ($1, $2, 'png', 'image/png', 1, NOW() - INTERVAL '8 days')`,
-      [expiredId, userId]
-    );
+  it('the cleanup deletes the records older than MEDIA_RETENTION_DAYS (default 7) and keeps newer ones', async () => {
+    const insertRecord = (id: string, ageDays: number) =>
+      db.query(
+        `INSERT INTO media (id, user_id, ext, mime, size, created_at)
+         VALUES ($1, $2, 'png', 'image/png', 1, NOW() - make_interval(days => $3))`,
+        [id, userId, ageDays]
+      );
+    await insertRecord('ExpiredExpiredExpired0', 8);
+    await insertRecord('RecentRecentRecentRec0', 6);
 
-    expect((await upload(png, 'image/png')).status).toBe(201);
+    await cleanUpMedia(db);
 
-    const { rows } = await db.query('SELECT id FROM media WHERE id = $1', [expiredId]);
-    expect(rows).toEqual([]);
+    const { rows } = await db.query('SELECT id FROM media WHERE id = ANY($1::text[]) ORDER BY id', [
+      ['ExpiredExpiredExpired0', 'RecentRecentRecentRec0'],
+    ]);
+    expect(rows).toEqual([{ id: 'RecentRecentRecentRec0' }]);
   });
 
   it('deletes the files with the account', async () => {

@@ -23,7 +23,7 @@ export async function DELETE() {
   }
 
   try {
-    // Best effort: a file that fails to delete goes with the bucket's 7-day expiry.
+    // Best effort: a file that fails to delete goes with the bucket's expiry.
     const filesRemoved = await deleteUserMedia(userId);
 
     const { rows: channels } = await pool.query<{ refresh_token: string }>(

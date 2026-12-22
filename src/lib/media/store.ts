@@ -1,5 +1,6 @@
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
+import { getRetentionDays } from './cleanup';
 import {
   deleteMediaFiles,
   buildMediaPublicUrl,
@@ -27,15 +28,6 @@ export interface StoredMedia {
   publicUrl: string;
 }
 
-// The bucket deletes every file 7 days after upload (lifecycle rule `expireDays`
-// in the deployment), so a row older than that belongs to a file that is gone.
-const EXPIRED_BEFORE_SQL = "NOW() - INTERVAL '7 days'";
-
-/** Removes the rows of files the bucket has expired, so they leave the quota. */
-async function deleteExpiredMediaRows(): Promise<void> {
-  await pool.query(`DELETE FROM media WHERE created_at < ${EXPIRED_BEFORE_SQL}`);
-}
-
 /** Bytes the user has stored right now. */
 export async function sumUserMediaBytes(userId: number): Promise<number> {
   const { rows } = await pool.query<{ total: string }>(
@@ -47,7 +39,7 @@ export async function sumUserMediaBytes(userId: number): Promise<number> {
 
 const buildQuotaMessage = (quota: number) =>
   `This file would take your media storage over its ${Math.round(quota / MB)} MB limit. ` +
-  'Uploaded files are deleted 7 days after upload; try again once older ones are gone.';
+  `Uploaded files are deleted ${getRetentionDays()} days after upload; try again once older ones are gone.`;
 
 // Uploads that are still streaming or not yet recorded hold a reservation: the
 // most bytes each may still write. Without it, uploads started together would
@@ -135,7 +127,6 @@ export async function saveMedia(
   const type = findMediaTypeByMime(mime);
   if (!type) throw new MediaError(`Unsupported file type: ${mime || 'unknown'}.`, 415);
 
-  await deleteExpiredMediaRows();
   const quota = getMaxUserBytes();
   const declared = declaredSize !== undefined && Number.isFinite(declaredSize) && declaredSize > 0 ? declaredSize : undefined;
   const reserved = await reserve(userId, quota, maxBytes, declared);
@@ -179,8 +170,9 @@ export async function saveMedia(
 /** A stored upload by id, or null when there is none or the bucket has expired it. */
 export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { userId: number }) | null> {
   const { rows } = await pool.query<{ id: string; ext: string; mime: string; size: string; user_id: number }>(
-    `SELECT id, ext, mime, size, user_id FROM media WHERE id = $1 AND ext = $2 AND created_at >= ${EXPIRED_BEFORE_SQL}`,
-    [ref.id, ref.ext]
+    `SELECT id, ext, mime, size, user_id FROM media
+     WHERE id = $1 AND ext = $2 AND created_at >= NOW() - make_interval(days => $3)`,
+    [ref.id, ref.ext, getRetentionDays()]
   );
   const row = rows[0];
   const type = row && findMediaTypeByExt(row.ext);
@@ -199,7 +191,7 @@ export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { use
 /**
  * Deletes every file the user uploaded. Their `media` rows go with the user row
  * (ON DELETE CASCADE); a file that fails to delete here goes with the bucket's
- * 7-day expiry.
+ * expiry.
  */
 export async function deleteUserMedia(userId: number | string): Promise<number> {
   const { rows } = await pool.query<MediaFileRef>('SELECT id, ext FROM media WHERE user_id = $1', [userId]);
