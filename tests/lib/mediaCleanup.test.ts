@@ -20,6 +20,8 @@ describe('getRetentionDays', () => {
     expect(getRetentionDays()).toBe(30);
     process.env.MEDIA_RETENTION_DAYS = '0';
     expect(getRetentionDays()).toBe(7);
+    process.env.MEDIA_RETENTION_DAYS = '1.5';
+    expect(getRetentionDays()).toBe(7);
   });
 });
 

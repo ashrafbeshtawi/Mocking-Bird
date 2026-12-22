@@ -40,7 +40,8 @@ export const findMediaTypeByExt = (ext: string): MediaType | undefined => MEDIA_
 
 const MB = 1024 * 1024;
 
-const readEnvMegabytes = (name: string, fallback: number): number => {
+/** The environment variable `name` as a positive number, or `fallback` when it is unset or anything else. */
+export const readPositiveEnvNumber = (name: string, fallback: number): number => {
   const value = Number(process.env[name]);
   return Number.isFinite(value) && value > 0 ? value : fallback;
 };
@@ -48,8 +49,8 @@ const readEnvMegabytes = (name: string, fallback: number): number => {
 /** Largest upload accepted per resource type (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB). */
 export function getMaxBytes(resourceType: MediaResourceType): number {
   return resourceType === 'video'
-    ? readEnvMegabytes('MEDIA_MAX_VIDEO_MB', 512) * MB
-    : readEnvMegabytes('MEDIA_MAX_IMAGE_MB', 25) * MB;
+    ? readPositiveEnvNumber('MEDIA_MAX_VIDEO_MB', 512) * MB
+    : readPositiveEnvNumber('MEDIA_MAX_IMAGE_MB', 25) * MB;
 }
 
 /**
@@ -58,7 +59,7 @@ export function getMaxBytes(resourceType: MediaResourceType): number {
  * other services, so one account must not be able to fill it.
  */
 export function getMaxUserBytes(): number {
-  return readEnvMegabytes('MEDIA_MAX_USER_MB', 2048) * MB;
+  return readPositiveEnvNumber('MEDIA_MAX_USER_MB', 2048) * MB;
 }
 
 // 16 random bytes as base64url: 22 characters, 128 bits, not guessable.
