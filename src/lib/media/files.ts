@@ -2,6 +2,7 @@ import { randomBytes } from 'crypto';
 import { open, unlink } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { readEnvNumber } from '@/lib/env';
 import { deleteObject, getObject, putObject } from './bucket';
 
 /**
@@ -40,17 +41,9 @@ export const findMediaTypeByExt = (ext: string): MediaType | undefined => MEDIA_
 
 const MB = 1024 * 1024;
 
-/** The environment variable `name` as a positive number, or `fallback` when it is unset or anything else. */
-export const readPositiveEnvNumber = (name: string, fallback: number): number => {
-  const value = Number(process.env[name]);
-  return Number.isFinite(value) && value > 0 ? value : fallback;
-};
-
 /** Largest upload accepted per resource type (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB). */
 export function getMaxBytes(resourceType: MediaResourceType): number {
-  return resourceType === 'video'
-    ? readPositiveEnvNumber('MEDIA_MAX_VIDEO_MB', 512) * MB
-    : readPositiveEnvNumber('MEDIA_MAX_IMAGE_MB', 25) * MB;
+  return resourceType === 'video' ? readEnvNumber('MEDIA_MAX_VIDEO_MB', 512) * MB : readEnvNumber('MEDIA_MAX_IMAGE_MB', 25) * MB;
 }
 
 /**
@@ -59,7 +52,7 @@ export function getMaxBytes(resourceType: MediaResourceType): number {
  * other services, so one account must not be able to fill it.
  */
 export function getMaxUserBytes(): number {
-  return readPositiveEnvNumber('MEDIA_MAX_USER_MB', 2048) * MB;
+  return readEnvNumber('MEDIA_MAX_USER_MB', 2048) * MB;
 }
 
 // 16 random bytes as base64url: 22 characters, 128 bits, not guessable.
@@ -90,16 +83,9 @@ export function buildMediaKey({ id, ext }: MediaFileRef): string {
   return `${id}.${ext}`;
 }
 
-/** Public base URL of the app (NEXTAUTH_URL). Throws when it is not set. */
-function resolvePublicBase(): string {
-  const base = process.env.NEXTAUTH_URL;
-  if (!base) throw new Error('NEXTAUTH_URL is not set; media URLs are built on it');
-  return base;
-}
-
-/** Start of every public media URL, e.g. https://mockingbird.datenflow.de/media/ */
+/** Start of every public media URL on NEXTAUTH_URL, e.g. https://mockingbird.datenflow.de/media/ */
 function buildMediaUrlPrefix(): string {
-  return new URL(MEDIA_PATH_PREFIX, resolvePublicBase()).href;
+  return new URL(MEDIA_PATH_PREFIX, process.env.NEXTAUTH_URL).href;
 }
 
 /** Public URL of a media file, e.g. https://mockingbird.datenflow.de/media/<id>.mp4 */

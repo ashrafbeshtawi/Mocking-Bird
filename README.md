@@ -93,7 +93,7 @@ On the first start the app container installs dependencies into its own volume a
 
 Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to GitHub Container Registry as `ghcr.io/ashrafbeshtawi/mocking-bird:latest` (plus a `sha-<commit>` tag) via `.github/workflows/ci.yml`. The publish jobs only run after the unit and functional test jobs pass.
 
-The container runs pending SQL migrations from `migrations/` on startup (tracked in `schema_migrations`), then starts the Next.js server on port 3000. All configuration is passed as environment variables at runtime — see `.example.env` for the full list; nothing is baked in at build time.
+The container runs pending SQL migrations from `migrations/` on startup (tracked in `schema_migrations`), then starts the Next.js server on port 3000. All configuration is passed as environment variables at runtime — see `.example.env` for the full list; nothing is baked in at build time. The server checks the required settings when it starts (`src/lib/env.ts`) and exits with a list of everything missing or malformed.
 
 ```bash
 docker build -t mockingbird .

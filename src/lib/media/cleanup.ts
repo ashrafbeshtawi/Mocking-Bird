@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { readPositiveEnvNumber } from './files';
+import { readEnvNumber } from '@/lib/env';
 
 /**
  * Periodic cleanup of the `media` table. The bucket deletes files itself (its
@@ -16,11 +16,9 @@ const DEFAULT_RETENTION_DAYS = 7;
 export const CLEANUP_INTERVAL_MS = 6 * 60 * 60 * 1000;
 const FIRST_RUN_DELAY_MS = 60_000;
 
-/** Days the bucket keeps a file (MEDIA_RETENTION_DAYS, default 7). */
+/** Days the bucket keeps a file (MEDIA_RETENTION_DAYS, a whole number, default 7). */
 export function getRetentionDays(): number {
-  const days = readPositiveEnvNumber('MEDIA_RETENTION_DAYS', DEFAULT_RETENTION_DAYS);
-  // Whole days only: make_interval takes an integer
-  return Number.isInteger(days) ? days : DEFAULT_RETENTION_DAYS;
+  return readEnvNumber('MEDIA_RETENTION_DAYS', DEFAULT_RETENTION_DAYS);
 }
 
 /** One cleanup pass. Returns the number of deleted rows. */

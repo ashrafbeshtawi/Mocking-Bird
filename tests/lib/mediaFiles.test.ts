@@ -76,12 +76,6 @@ describe('media URLs', () => {
     expect(buildMediaPublicUrl({ id: ID, ext: 'mp4' })).toBe(`https://mb.example/media/${ID}.mp4`);
   });
 
-  it('throws without NEXTAUTH_URL', () => {
-    delete process.env.NEXTAUTH_URL;
-    expect(() => buildMediaPublicUrl({ id: ID, ext: 'mp4' })).toThrow('NEXTAUTH_URL is not set');
-    expect(() => parseOwnMediaUrl(`https://mb.example/media/${ID}.mp4`)).toThrow('NEXTAUTH_URL is not set');
-  });
-
   it('parses the URLs it builds', () => {
     expect(parseOwnMediaUrl(buildMediaPublicUrl({ id: ID, ext: 'mp4' }))).toEqual({ id: ID, ext: 'mp4' });
   });
