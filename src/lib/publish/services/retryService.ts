@@ -1,13 +1,14 @@
 import type { Pool } from 'pg';
 import { executePublish } from '@/lib/publish/orchestrator';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens } from '@/lib/publish/services/tokenService';
 import {
   createReportLogger,
   extractPublishDestinations,
   type PublishDestination,
 } from '@/lib/publish/services/reportService';
-import type { CloudinaryMediaInfo, PublishStatus } from '@/lib/publish/types';
+import type { MediaInfo, PublishStatus } from '@/lib/publish/types';
+import type { MediaFile } from '@/types/interfaces';
 import { parseTikTokSettings } from '@/lib/tiktok';
 
 /** Identifies one destination of a history entry. */
@@ -74,7 +75,7 @@ export async function retryFailedDestinations(
     }
     const entry = rows[0] as {
       post_text: string | null;
-      media: CloudinaryMediaInfo[] | null;
+      media: MediaInfo[] | null;
       youtube_title: string | null;
       privacy_level: string | null;
       allow_comment: boolean | null;
@@ -115,9 +116,14 @@ export async function retryFailedDestinations(
 
     // Facebook and X upload the files themselves; the other platforms take the URLs.
     const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
-    const mediaResult = needsDownload && media.length > 0
-      ? await processCloudinaryMedia(media, reportLogger)
-      : { files: [] };
+    let mediaFiles: MediaFile[] = [];
+    if (needsDownload) {
+      try {
+        mediaFiles = await readMediaFiles(media, reportLogger);
+      } catch (error) {
+        return { ok: false, status: 409, error: (error as Error).message };
+      }
+    }
 
     const tokens = await fetchAllTokens(
       pool, userId, facebookPages, xAccounts, instagramFeed, instagramStory, telegramChannels, linkedinAccounts, youtubeChannels, tiktokAccounts, reportLogger
@@ -125,8 +131,8 @@ export async function retryFailedDestinations(
     const { successful, failed } = await executePublish({
       pool,
       text: entry.post_text,
-      mediaFiles: mediaResult.files,
-      cloudinaryMedia: media,
+      mediaFiles,
+      media,
       youtubeTitle: entry.youtube_title ?? '',
       tiktokSettings: parseTikTokSettings({
         privacyLevel: entry.privacy_level,

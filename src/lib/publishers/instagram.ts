@@ -1,7 +1,7 @@
 import axios from 'axios';
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
 
 const logger = createLogger('InstagramPublisher');
 
@@ -35,7 +35,7 @@ export interface InstagramPublishError {
 
 export interface InstagramPublishOptions {
   text?: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 type MediaType = 'IMAGE' | 'VIDEO' | 'CAROUSEL_ALBUM' | 'REELS' | 'STORIES';
@@ -577,7 +577,7 @@ export class InstagramPublisher {
 
   /**
    * Publishes to Instagram feed (images, videos, or carousels)
-   * Uses pre-uploaded Cloudinary URLs directly - no server-side upload needed
+   * Instagram fetches the media from its public URLs itself
    */
   async publishToFeed(
     options: InstagramPublishOptions,
@@ -586,18 +586,18 @@ export class InstagramPublisher {
     successful: InstagramPublishResult[];
     failed: InstagramPublishError[];
   }> {
-    const { text, cloudinaryMedia = [] } = options;
+    const { text, media = [] } = options;
 
     logger.info('Starting Instagram feed publishing', {
       textLength: text?.length || 0,
-      mediaCount: cloudinaryMedia.length,
+      mediaCount: media.length,
       accountCount: tokens.length,
     });
 
     const successful: InstagramPublishResult[] = [];
     const failed: InstagramPublishError[] = [];
 
-    if (cloudinaryMedia.length === 0) {
+    if (media.length === 0) {
       // Instagram doesn't support text-only posts
       logger.warn('Instagram requires media for feed posts');
       for (const token of tokens) {
@@ -613,8 +613,8 @@ export class InstagramPublisher {
       return { successful, failed };
     }
 
-    const images = cloudinaryMedia.filter((m) => m.resourceType === 'image');
-    const videos = cloudinaryMedia.filter((m) => m.resourceType === 'video');
+    const images = media.filter((m) => m.resourceType === 'image');
+    const videos = media.filter((m) => m.resourceType === 'video');
 
     // Publish to each account
     const publishPromises = tokens.map(async (token) => {
@@ -685,7 +685,7 @@ export class InstagramPublisher {
 
   /**
    * Publishes stories to Instagram
-   * Uses pre-uploaded Cloudinary URLs directly - no server-side upload needed
+   * Instagram fetches the media from its public URLs itself
    */
   async publishToStories(
     options: InstagramPublishOptions,
@@ -694,17 +694,17 @@ export class InstagramPublisher {
     successful: InstagramPublishResult[];
     failed: InstagramPublishError[];
   }> {
-    const { cloudinaryMedia = [] } = options;
+    const { media = [] } = options;
 
     logger.info('Starting Instagram story publishing', {
-      mediaCount: cloudinaryMedia.length,
+      mediaCount: media.length,
       accountCount: tokens.length,
     });
 
     const successful: InstagramPublishResult[] = [];
     const failed: InstagramPublishError[] = [];
 
-    if (cloudinaryMedia.length === 0) {
+    if (media.length === 0) {
       logger.warn('Instagram stories require media');
       for (const token of tokens) {
         failed.push({
@@ -720,13 +720,13 @@ export class InstagramPublisher {
     }
 
     // Stories use first media only
-    const media = cloudinaryMedia[0];
-    const isVideo = media.resourceType === 'video';
+    const story = media[0];
+    const isVideo = story.resourceType === 'video';
 
     // Publish to each account
     const publishPromises = tokens.map(async (token) => {
       try {
-        const result = await this.publishStory(token, media.publicUrl, isVideo);
+        const result = await this.publishStory(token, story.publicUrl, isVideo);
 
         successful.push({
           platform: 'instagram',

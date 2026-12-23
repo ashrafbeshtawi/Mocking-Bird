@@ -1,7 +1,11 @@
 import { createMcpHandler, withMcpAuth } from 'mcp-handler';
 import { z } from 'zod';
 import { createLogger } from '@/lib/logger';
-import { ingestRemoteDraftMedia, type RemoteMediaItem } from '@/lib/services/cloudinaryService';
+import { getRetentionDays } from '@/lib/media/cleanup';
+import { MEDIA_TYPES, getMaxBytes, getMaxUserBytes } from '@/lib/media/files';
+import { ingestRemoteDraftMedia, type RemoteMediaItem } from '@/lib/media/ingest';
+import { listUserMedia } from '@/lib/media/store';
+import { LINK_MINUTES, createMediaUploadLink } from '@/lib/media/uploadLinks';
 import { findMcpToken } from '@/lib/mcpTokens';
 import { listPublishHistory } from '@/lib/publishHistory';
 import { listConnectedAccounts } from '@/lib/connectedAccounts';
@@ -24,16 +28,17 @@ import { TIKTOK_PRIVACY_LEVELS } from '@/lib/tiktok';
 const logger = createLogger('McpAPI');
 
 const platformEnum = z.enum(PLATFORMS as [Platform, ...Platform[]]);
+const mediaUrlHint = 'URL of an image or video: a public URL, or one of your uploads (create_media_upload, list_media)';
 const mediaItems = z
   .array(
     z.union([
-      z.string().describe('URL of an image or video'),
+      z.string().describe(mediaUrlHint),
       z.object({
-        url: z.string().describe('URL of an image or video'),
+        url: z.string().describe(mediaUrlHint),
         thumbnail_url: z
           .string()
           .optional()
-          .describe('Videos only: URL of a custom thumbnail image, stored as a JPEG up to 2 MB'),
+          .describe('Videos only: URL of a custom thumbnail image; must be a JPEG of at most 2 MB'),
       }),
     ])
   )
@@ -62,7 +67,7 @@ const youtubeTitle = z
   .describe('Title for the YouTube upload (max 100 characters, no < or >). Empty uses the video file name.');
 const tiktokSettings = z
   .object({
-    privacyLevel: z.enum(TIKTOK_PRIVACY_LEVELS).describe('Who can view the TikTok video'),
+    privacyLevel: z.enum(TIKTOK_PRIVACY_LEVELS).describe('Who can view the TikTok post'),
     allowComment: z.boolean(),
     allowDuet: z.boolean(),
     allowStitch: z.boolean(),
@@ -74,9 +79,9 @@ const tiktokSettings = z
   );
 
 // External URLs can expire, so drafts must not reference them directly.
-// Ingest them into Cloudinary (same store the UI uploads to) at write time.
-const toMedia = async (items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
-  items && items.length > 0 ? ingestRemoteDraftMedia(items) : null;
+// Download them into our media store (same store the UI uploads to) at write time.
+const storeDraftMedia = async (userId: number, items?: RemoteMediaItem[]): Promise<DraftMedia[] | null> =>
+  items && items.length > 0 ? ingestRemoteDraftMedia(userId, items) : null;
 
 const json = (data: unknown) => ({
   content: [{ type: 'text' as const, text: JSON.stringify(data, null, 2) }],
@@ -210,6 +215,45 @@ const handler = createMcpHandler(
       }
     );
 
+    const MB = 1024 * 1024;
+    server.registerTool(
+      'create_media_upload',
+      {
+        description:
+          'Get a one-time link to upload one image or video file for your drafts, for example a file on your machine. ' +
+          'POST the raw file to `upload_url` with its type as Content-Type: ' +
+          '`curl -sS --data-binary @photo.jpg -H "Content-Type: image/jpeg" "<upload_url>"`. ' +
+          'The answer is JSON whose `publicUrl` goes into `media` of add_draft or edit_draft, or into `thumbnail_url` ' +
+          'when the file is a JPEG of at most 2 MB. ' +
+          `The link works for one upload within ${LINK_MINUTES} minutes: get one per file, and a new one after a failed upload. ` +
+          `Types: ${MEDIA_TYPES.map((type) => type.mime).join(', ')}. ` +
+          `At most ${getMaxBytes('image') / MB} MB per image, ${getMaxBytes('video') / MB} MB per video and ` +
+          `${getMaxUserBytes() / MB} MB for all your files together. Files are deleted ${getRetentionDays()} days after upload.`,
+        inputSchema: z.object({}),
+      },
+      async (_args, extra) => {
+        const { url, expiresAt } = await createMediaUploadLink(getTokenAuth(extra).userId);
+        return json({
+          upload_url: url,
+          method: 'POST',
+          expires_at: expiresAt,
+          example: `curl -sS --data-binary @<file> -H "Content-Type: <type>" "${url}"`,
+        });
+      }
+    );
+
+    server.registerTool(
+      'list_media',
+      {
+        description:
+          'List your uploaded media files that are still stored, newest first. Each has `url` (for `media` of add_draft ' +
+          'or edit_draft), `type`, `size` in bytes, `uploaded_at` and `expires_at` (ISO 8601, UTC). At `expires_at` the ' +
+          'file is deleted, and a draft that uses it cannot be published after that. Paginated; the response includes `total`.',
+        inputSchema: z.object({ ...pageArgs }),
+      },
+      async ({ limit, offset }, extra) => json(await listUserMedia(getTokenAuth(extra).userId, { limit, offset }))
+    );
+
     server.registerTool(
       'add_draft',
       {
@@ -237,7 +281,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = await toMedia(media);
+          storedMedia = await storeDraftMedia(auth.userId, media);
         } catch (error) {
           return fail((error as Error).message);
         }
@@ -285,7 +329,7 @@ const handler = createMcpHandler(
 
         let storedMedia;
         try {
-          storedMedia = media !== undefined ? await toMedia(media) : existing.media;
+          storedMedia = media !== undefined ? await storeDraftMedia(auth.userId, media) : existing.media;
         } catch (error) {
           return fail((error as Error).message);
         }
