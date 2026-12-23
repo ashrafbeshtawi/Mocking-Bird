@@ -188,6 +188,24 @@ export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { use
 }
 
 /**
+ * Deletes some of the user's files with their rows. Best effort: a failure is
+ * logged, and a file that stays behind goes with the bucket's expiry.
+ */
+export async function deleteMedia(userId: number, refs: MediaFileRef[]): Promise<void> {
+  if (refs.length === 0) return;
+  try {
+    await pool.query('DELETE FROM media WHERE user_id = $1 AND id = ANY($2::text[])', [userId, refs.map(({ id }) => id)]);
+    await deleteMediaFiles(refs);
+  } catch (error) {
+    logger.error('Failed to delete media', {
+      userId,
+      count: refs.length,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  }
+}
+
+/**
  * Deletes every file the user uploaded. Their `media` rows go with the user row
  * (ON DELETE CASCADE); a file that fails to delete here goes with the bucket's
  * expiry.

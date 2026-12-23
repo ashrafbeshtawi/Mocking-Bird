@@ -1,5 +1,8 @@
-import { lookup } from 'dns/promises';
-import { BlockList, isIP } from 'net';
+import { lookup as lookupAddresses, type LookupAddress } from 'dns';
+import { request as httpRequest, type IncomingMessage } from 'http';
+import { request as httpsRequest } from 'https';
+import { BlockList, isIP, type LookupFunction } from 'net';
+import { Readable } from 'stream';
 import { createLogger } from '@/lib/logger';
 import type { DraftMedia } from '@/lib/drafts';
 import {
@@ -11,7 +14,7 @@ import {
   parseOwnMediaUrl,
   sniffMime,
 } from './files';
-import { findMedia, saveMedia, type StoredMedia } from './store';
+import { deleteMedia, findMedia, saveMedia, type StoredMedia } from './store';
 
 /**
  * Copies remote media into our own store, so drafts written by AI clients (MCP)
@@ -50,34 +53,67 @@ export function isBlockedAddress(address: string): boolean {
   return blocked.check(address, 'ipv6');
 }
 
-/** Throws unless the URL is plain http(s) to a host that resolves only to public addresses. */
-async function assertPublicUrl(url: URL): Promise<void> {
+/**
+ * The DNS lookup of a download's own connection: refuses the host when any of its
+ * addresses is blocked. The connection goes to exactly the addresses checked here,
+ * so a second DNS answer cannot send it into the internal network.
+ */
+const lookupPublicAddress: LookupFunction = (hostname, options, callback) => {
+  lookupAddresses(hostname, { ...options, all: true }, (error, addresses: LookupAddress[]) => {
+    if (error) return callback(error, '');
+    if (addresses.length === 0 || addresses.some(({ address }) => isBlockedAddress(address))) {
+      return callback(new Error('the host is not a public address'), '');
+    }
+    if (options.all) callback(null, addresses);
+    else callback(null, addresses[0].address, addresses[0].family);
+  });
+};
+
+/**
+ * Throws unless the URL is plain http(s) without credentials. A host written as an
+ * IP address is checked here, because a connection to an IP address skips the DNS
+ * lookup; a host name is checked by lookupPublicAddress when the connection opens.
+ */
+function assertPublicUrl(url: URL): void {
   if (url.protocol !== 'https:' && url.protocol !== 'http:') {
     throw new Error('only http and https URLs can be downloaded');
   }
   if (url.username || url.password) throw new Error('URLs with credentials are not allowed');
   const host = url.hostname.replace(/^\[|\]$/g, '');
-  const addresses = isIP(host) ? [{ address: host }] : await lookup(host, { all: true, verbatim: true });
-  if (addresses.length === 0 || addresses.some(({ address }) => isBlockedAddress(address))) {
-    throw new Error('the host is not a public address');
-  }
+  if (isIP(host) && isBlockedAddress(host)) throw new Error('the host is not a public address');
 }
 
-/** Fetches a public URL, following up to 3 redirects and checking every hop. */
-async function fetchPublic(url: string): Promise<Response> {
+/**
+ * Sends a GET over a new connection that only reaches public addresses. No pooled
+ * socket (`agent: false`): a kept-alive one, to the bucket say, would skip the lookup.
+ */
+function requestPublic(url: URL, signal: AbortSignal): Promise<IncomingMessage> {
+  const request = url.protocol === 'https:' ? httpsRequest : httpRequest;
+  return new Promise((resolve, reject) => {
+    request(url, { agent: false, lookup: lookupPublicAddress, signal }, resolve).on('error', reject).end();
+  });
+}
+
+/**
+ * Fetches a public URL, following up to 3 redirects and checking every hop.
+ * Returns the 2xx response with its body unread; closes any other response.
+ */
+async function fetchPublic(url: string): Promise<IncomingMessage> {
+  const signal = AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS);
   let current = new URL(url);
   for (let hop = 0; ; hop++) {
-    await assertPublicUrl(current);
-    const response = await fetch(current, { redirect: 'manual', signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS) });
-    const location = response.headers.get('location');
-    if (response.status >= 300 && response.status < 400 && location) {
+    assertPublicUrl(current);
+    const response = await requestPublic(current, signal);
+    const status = response.statusCode ?? 0;
+    if (status >= 200 && status < 300) return response;
+    response.destroy();
+    const { location } = response.headers;
+    if (status >= 300 && status < 400 && location) {
       if (hop >= MAX_REDIRECTS) throw new Error('too many redirects');
-      await response.body?.cancel();
       current = new URL(location, current);
       continue;
     }
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    return response;
+    throw new Error(`HTTP ${status}`);
   }
 }
 
@@ -114,12 +150,10 @@ async function downloadIntoStore(
   { thumbnail = false }: { thumbnail?: boolean } = {}
 ): Promise<StoredMedia> {
   const response = await fetchPublic(url);
-  if (!response.body) throw new Error('empty response');
-
-  const reader = response.body.getReader();
+  const reader = (Readable.toWeb(response) as ReadableStream<Uint8Array>).getReader();
   const first = await reader.read();
   const head = first.done ? new Uint8Array(0) : first.value;
-  const declared = findMediaTypeByMime(response.headers.get('content-type') ?? '');
+  const declared = findMediaTypeByMime(response.headers['content-type'] ?? '');
   const mime = declared?.mime ?? sniffMime(head);
   const type = mime ? findMediaTypeByMime(mime) : undefined;
   if (!type) {
@@ -131,7 +165,7 @@ async function downloadIntoStore(
     throw new Error('thumbnails must be JPEG images');
   }
   const maxBytes = thumbnail ? THUMBNAIL_MAX_BYTES : getMaxBytes(type.resourceType);
-  const declaredSize = Number(response.headers.get('content-length'));
+  const declaredSize = Number(response.headers['content-length']);
   if (Number.isFinite(declaredSize) && declaredSize > maxBytes) {
     await reader.cancel();
     throw new MediaError(`the file is larger than ${Math.round(maxBytes / (1024 * 1024))} MB`, 413);
@@ -144,10 +178,17 @@ async function downloadIntoStore(
 }
 
 /**
- * The stored file for a URL: one of ours is reused as it is (no copy), anything
- * else is downloaded.
+ * The stored file for a URL: one of the user's own is reused as it is (no copy),
+ * another user's is copied, anything else is downloaded. Adds every file it
+ * stores to `saved`.
  */
-async function storeUrl(userId: number, url: string, options: { thumbnail?: boolean } = {}): Promise<StoredMedia> {
+async function storeUrl(
+  userId: number,
+  url: string,
+  saved: StoredMedia[],
+  options: { thumbnail?: boolean } = {}
+): Promise<StoredMedia> {
+  let media: StoredMedia;
   if (isOwnMediaUrl(url)) {
     const own = parseOwnMediaUrl(url);
     const existing = await findMedia(own);
@@ -161,13 +202,16 @@ async function storeUrl(userId: number, url: string, options: { thumbnail?: bool
       await original.body?.cancel();
       throw new Error('this media file no longer exists');
     }
-    return saveMedia(userId, original.body, {
+    media = await saveMedia(userId, original.body, {
       mime: existing.mime,
       maxBytes: Number.MAX_SAFE_INTEGER,
       declaredSize: existing.size,
     });
+  } else {
+    media = await downloadIntoStore(userId, url, options);
   }
-  return downloadIntoStore(userId, url, options);
+  saved.push(media);
+  return media;
 }
 
 /** A remote media URL, or a video URL with the URL of its custom thumbnail. */
@@ -175,40 +219,50 @@ export type RemoteMediaItem = string | { url: string; thumbnail_url?: string };
 
 const getErrorMessage = (error: unknown) => (error instanceof Error ? error.message : 'Unknown error');
 
+/** Stores one media item, and its thumbnail, as draft media. */
+async function ingestItem(userId: number, item: RemoteMediaItem, saved: StoredMedia[]): Promise<DraftMedia> {
+  const url = typeof item === 'string' ? item : item.url;
+  let media: StoredMedia;
+  try {
+    media = await storeUrl(userId, url, saved);
+  } catch (error) {
+    logger.error('Remote media ingestion failed', { url, error: getErrorMessage(error) });
+    throw new Error(`Could not ingest media URL "${url}": ${getErrorMessage(error)}`);
+  }
+  const draftMedia: DraftMedia = {
+    publicId: media.id,
+    publicUrl: media.publicUrl,
+    resourceType: media.resourceType,
+    format: media.ext,
+    originalFilename: url,
+  };
+  if (typeof item === 'string' || !item.thumbnail_url) return draftMedia;
+  if (media.resourceType !== 'video') {
+    throw new Error(`thumbnail_url only applies to videos, and "${url}" is an image.`);
+  }
+  try {
+    const thumbnail = await storeUrl(userId, item.thumbnail_url, saved, { thumbnail: true });
+    return { ...draftMedia, thumbnail: { publicId: thumbnail.id, publicUrl: thumbnail.publicUrl } };
+  } catch (error) {
+    logger.error('Remote thumbnail ingestion failed', { url: item.thumbnail_url, error: getErrorMessage(error) });
+    throw new Error(`Could not ingest thumbnail URL "${item.thumbnail_url}": ${getErrorMessage(error)}`);
+  }
+}
+
 /**
  * Stores the media of a draft written over MCP and returns the draft media.
- * Throws on the first URL that cannot be stored, naming it in the message.
+ * All or nothing: when one URL cannot be stored, the files stored for the other
+ * items are deleted again, and the error names that URL. Waits for every item,
+ * also after a failure, so no file is stored after that cleanup.
  */
 export async function ingestRemoteDraftMedia(userId: number, items: RemoteMediaItem[]): Promise<DraftMedia[]> {
   logger.info('Ingesting remote media', { userId, count: items.length });
-  return Promise.all(
-    items.map(async (item): Promise<DraftMedia> => {
-      const url = typeof item === 'string' ? item : item.url;
-      let media: StoredMedia;
-      try {
-        media = await storeUrl(userId, url);
-      } catch (error) {
-        logger.error('Remote media ingestion failed', { url, error: getErrorMessage(error) });
-        throw new Error(`Could not ingest media URL "${url}": ${getErrorMessage(error)}`);
-      }
-      const draftMedia: DraftMedia = {
-        publicId: media.id,
-        publicUrl: media.publicUrl,
-        resourceType: media.resourceType,
-        format: media.ext,
-        originalFilename: url,
-      };
-      if (typeof item === 'string' || !item.thumbnail_url) return draftMedia;
-      if (media.resourceType !== 'video') {
-        throw new Error(`thumbnail_url only applies to videos, and "${url}" is an image.`);
-      }
-      try {
-        const thumbnail = await storeUrl(userId, item.thumbnail_url, { thumbnail: true });
-        return { ...draftMedia, thumbnail: { publicId: thumbnail.id, publicUrl: thumbnail.publicUrl } };
-      } catch (error) {
-        logger.error('Remote thumbnail ingestion failed', { url: item.thumbnail_url, error: getErrorMessage(error) });
-        throw new Error(`Could not ingest thumbnail URL "${item.thumbnail_url}": ${getErrorMessage(error)}`);
-      }
-    })
-  );
+  const saved: StoredMedia[] = [];
+  const results = await Promise.allSettled(items.map((item) => ingestItem(userId, item, saved)));
+  const failure = results.find((result): result is PromiseRejectedResult => result.status === 'rejected');
+  if (failure) {
+    await deleteMedia(userId, saved);
+    throw failure.reason;
+  }
+  return results.map((result) => (result as PromiseFulfilledResult<DraftMedia>).value);
 }
