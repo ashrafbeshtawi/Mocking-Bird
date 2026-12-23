@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, buildAndSaveResponse, buildErrorResponse } from '@/lib/publish/services/reportService';
 import { executePublish } from '@/lib/publish/orchestrator';
 import { getAuthUserId } from '@/lib/api-auth';
+import type { MediaFile } from '@/types/interfaces';
 
 const logger = createLogger('PublishAPI');
 
@@ -77,13 +78,11 @@ export async function POST(req: Request) {
     // 5. Read the media files from the bucket for Facebook and X
     // Only Facebook and X need the files themselves; the other platforms get the media URLs
     const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
-    const mediaResult = needsDownload
-      ? await readMediaFiles(media, reportLogger)
-      : { files: [], errors: [], totalFiles: media.length, allFailed: false };
-
-    // Check if all media failed (only for Facebook/Twitter)
-    if (needsDownload && mediaResult.allFailed && media.length > 0) {
-      reportLogger.add(`ERROR: All media files failed processing`);
+    let mediaFiles: MediaFile[] = [];
+    try {
+      if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+    } catch (error) {
+      const message = (error as Error).message;
       return await buildAndSaveResponse({
         pool,
         userId,
@@ -92,11 +91,11 @@ export async function POST(req: Request) {
         successful: [],
         failed: [],
         status: 400,
-        error: 'All media files failed processing. Please try uploading again.',
+        error: message,
         mediaProcessing: {
           totalFiles: media.length,
           processedFiles: 0,
-          errors: mediaResult.errors.map(error => ({ message: error }))
+          errors: [{ message }]
         }
       });
     }
@@ -142,7 +141,7 @@ export async function POST(req: Request) {
     const publishResult = await executePublish({
       pool,
       text: text.trim(),
-      mediaFiles: mediaResult.files,
+      mediaFiles,
       media,
       facebookTokens,
       twitterTokens,
@@ -164,8 +163,8 @@ export async function POST(req: Request) {
     // 9. Build response based on results
     const mediaProcessing = media.length > 0 ? {
       totalFiles: media.length,
-      processedFiles: needsDownload ? mediaResult.files.length : media.length,
-      errors: mediaResult.errors.map(error => ({ message: error }))
+      processedFiles: media.length,
+      errors: []
     } : undefined;
 
     if (failed.length === successful.length + failed.length && failed.length > 0) {

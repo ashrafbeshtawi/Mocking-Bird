@@ -1,4 +1,4 @@
-import { MediaFile, SuccessfulPublishResult, FailedPublishResult } from '@/types/interfaces';
+import { SuccessfulPublishResult, FailedPublishResult } from '@/types/interfaces';
 import type { ContentSelection } from './contentRules';
 import type { TikTokPostSettings } from '@/lib/tiktok';
 
@@ -44,25 +44,6 @@ export interface PublishRequest {
   media: MediaInfo[];
   /** Per platform, which kinds of the post to send; a platform without an entry gets everything. */
   contentSelection: ContentSelection;
-}
-
-/**
- * Result of media processing
- */
-export interface ProcessedMedia {
-  files: MediaFile[];
-  errors: string[];
-  totalFiles: number;
-  allFailed: boolean;
-}
-
-/**
- * Context passed through the publish flow
- */
-export interface PublishContext {
-  userId: string;
-  media: ProcessedMedia;
-  reportLogger: ReportLogger;
 }
 
 /**

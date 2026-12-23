@@ -15,7 +15,7 @@ import {
   sniffMime,
   writeMediaFile,
 } from '@/lib/media/files';
-import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { clearBucket, getStoredBytes, listStoredKeys, storeObject } from '../helpers/memoryBucket';
 
 const ID = 'AbCdEfGhIjKlMnOp_rSt-v';
@@ -150,6 +150,14 @@ describe('writeMediaFile', () => {
 });
 
 describe('reading our own media', () => {
+  const cat = {
+    publicId: ID,
+    publicUrl: `https://mb.example/media/${ID}.jpg`,
+    resourceType: 'image' as const,
+    format: 'jpg',
+    originalFilename: 'cat.jpg',
+  };
+
   beforeEach(() => {
     storeObject(`${ID}.jpg`, JPEG);
   });
@@ -174,18 +182,19 @@ describe('reading our own media', () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     jest.spyOn(console, 'log').mockImplementation(() => {});
 
-    const result = await readMediaFiles([
-      {
-        publicId: ID,
-        publicUrl: `https://mb.example/media/${ID}.jpg`,
-        resourceType: 'image',
-        format: 'jpg',
-        originalFilename: 'cat.jpg',
-      },
-    ]);
+    const files = await readMediaFiles([cat]);
 
-    expect(result.errors).toEqual([]);
-    expect(result.files).toEqual([{ buffer: Buffer.from(JPEG), filename: 'cat.jpg', mimetype: 'image/jpeg' }]);
+    expect(files).toEqual([{ buffer: Buffer.from(JPEG), filename: 'cat.jpg', mimetype: 'image/jpeg' }]);
     expect(fetchSpy).not.toHaveBeenCalled();
+  });
+
+  it('reads all files of a post or none: a file that is gone fails the read, naming it', async () => {
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    jest.spyOn(console, 'error').mockImplementation(() => {});
+    const gone = { ...cat, publicUrl: `https://mb.example/media/${'Z'.repeat(22)}.jpg`, originalFilename: 'dog.jpg' };
+
+    await expect(readMediaFiles([cat, gone])).rejects.toThrow(
+      'Could not read "dog.jpg": the file is gone (uploaded files are deleted 7 days after upload)'
+    );
   });
 });

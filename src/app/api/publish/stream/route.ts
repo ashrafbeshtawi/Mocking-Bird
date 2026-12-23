@@ -2,10 +2,11 @@ import { NextRequest } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateUserId, validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, savePublishReport, determinePublishStatus, extractPublishDestinations } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ProgressCallback, type AccountProgressCallback, type AccountProgress } from '@/lib/publish/orchestrator';
+import type { MediaFile } from '@/types/interfaces';
 
 const logger = createLogger('PublishStreamAPI');
 
@@ -111,12 +112,11 @@ export async function POST(req: NextRequest) {
 
       // Read the media files from the bucket for Facebook and X
       const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
-      const mediaResult = needsDownload
-        ? await readMediaFiles(media, reportLogger)
-        : { files: [], errors: [], totalFiles: media.length, allFailed: false };
-
-      if (needsDownload && mediaResult.allFailed && media.length > 0) {
-        await sendEvent('error', { message: 'Failed to process media files' });
+      let mediaFiles: MediaFile[] = [];
+      try {
+        if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+      } catch (error) {
+        await sendEvent('error', { message: (error as Error).message });
         return;
       }
 
@@ -178,7 +178,7 @@ export async function POST(req: NextRequest) {
       const publishResult = await executePublishWithProgress({
         pool,
         text: text.trim(),
-        mediaFiles: mediaResult.files,
+        mediaFiles,
         media,
         facebookTokens,
         twitterTokens,

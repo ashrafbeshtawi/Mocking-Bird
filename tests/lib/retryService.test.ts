@@ -1,11 +1,11 @@
 jest.mock('@/lib/publish/orchestrator', () => ({ executePublish: jest.fn() }));
 jest.mock('@/lib/publish/services/tokenService', () => ({ fetchAllTokens: jest.fn() }));
-jest.mock('@/lib/publish/validators/mediaValidator', () => ({ readMediaFiles: jest.fn() }));
+jest.mock('@/lib/publish/mediaFiles', () => ({ readMediaFiles: jest.fn() }));
 
 import type { Pool } from 'pg';
 import { executePublish } from '@/lib/publish/orchestrator';
 import { fetchAllTokens } from '@/lib/publish/services/tokenService';
-import { readMediaFiles } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { retryFailedDestinations } from '@/lib/publish/services/retryService';
 
 const mockExecute = executePublish as jest.Mock;
@@ -40,7 +40,7 @@ const updateCall = (query: jest.Mock) => query.mock.calls.find(([sql]) => (sql a
 describe('retryFailedDestinations', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockMedia.mockResolvedValue({ files: [{ buffer: Buffer.from('x') }] });
+    mockMedia.mockResolvedValue([{ buffer: Buffer.from('x') }]);
     mockTokens.mockResolvedValue({ facebookTokens: [], twitterTokens: [{}], instagramFeedTokens: [], instagramStoryTokens: [], telegramTokens: [{}] });
   });
 
@@ -104,6 +104,20 @@ describe('retryFailedDestinations', () => {
 
     expect(mockMedia).not.toHaveBeenCalled();
     expect(mockExecute).toHaveBeenCalledWith(expect.objectContaining({ mediaFiles: [], media: [image] }));
+  });
+
+  it('publishes and records nothing when a media file cannot be read', async () => {
+    const error = 'Could not read "a.jpg": the file is gone (uploaded files are deleted 7 days after upload)';
+    mockMedia.mockRejectedValue(new Error(error));
+    const { pool, query, client } = fakePool(entry());
+
+    const outcome = await retryFailedDestinations(pool, '7', 99);
+
+    expect(outcome).toEqual({ ok: false, status: 409, error });
+    expect(mockExecute).not.toHaveBeenCalled();
+    expect(query.mock.calls.some(([sql]) => (sql as string).startsWith('UPDATE publish_history'))).toBe(false);
+    expect(query).toHaveBeenCalledWith('SELECT pg_advisory_unlock($1, $2)', [expect.any(Number), 99]);
+    expect(client.release).toHaveBeenCalled();
   });
 
   it('retries TikTok with the settings stored for the entry', async () => {
