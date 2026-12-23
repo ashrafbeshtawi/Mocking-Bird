@@ -1,6 +1,6 @@
 import type { Pool } from 'pg';
 import { executePublish } from '@/lib/publish/orchestrator';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens } from '@/lib/publish/services/tokenService';
 import {
   createReportLogger,
@@ -114,12 +114,13 @@ export async function retryFailedDestinations(
     const youtubeChannels = accountsOf('youtube');
     const tiktokAccounts = accountsOf('tiktok');
 
-    // Facebook and X upload the files themselves; the other platforms take the URLs.
-    const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
+    // Facebook and X need the files to be there before anything goes out; the
+    // other platforms take the URLs and report a missing file themselves.
+    const needsFiles = facebookPages.length > 0 || xAccounts.length > 0;
     let mediaFiles: MediaFile[] = [];
-    if (needsDownload) {
+    if (needsFiles) {
       try {
-        mediaFiles = await readMediaFiles(media, reportLogger);
+        mediaFiles = await checkMediaFiles(media, reportLogger);
       } catch (error) {
         return { ok: false, status: 409, error: (error as Error).message };
       }

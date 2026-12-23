@@ -1,8 +1,10 @@
 jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
-import { existsSync } from 'fs';
+import { existsSync, readdirSync } from 'fs';
+import { readFile, unlink } from 'fs/promises';
 import os from 'os';
 import path from 'path';
+import { getObject } from '@/lib/media/bucket';
 import {
   fetchMedia,
   matchesSignature,
@@ -15,7 +17,7 @@ import {
   sniffMime,
   writeMediaFile,
 } from '@/lib/media/files';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles, downloadMediaFile } from '@/lib/publish/mediaFiles';
 import { clearBucket, getStoredBytes, listStoredKeys, storeObject } from '../helpers/memoryBucket';
 
 const ID = 'AbCdEfGhIjKlMnOp_rSt-v';
@@ -178,23 +180,58 @@ describe('reading our own media', () => {
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('gives Facebook and X our files from the bucket, with their real type', async () => {
+  it('checks our files in the bucket with HEAD and describes them without reading them', async () => {
     const fetchSpy = jest.spyOn(global, 'fetch');
     jest.spyOn(console, 'log').mockImplementation(() => {});
+    const thumbnail = { publicId: 'thumb', publicUrl: `https://mb.example/media/${'T'.repeat(22)}.jpg` };
+    (getObject as jest.Mock).mockClear();
 
-    const files = await readMediaFiles([cat]);
+    const files = await checkMediaFiles([{ ...cat, thumbnail }]);
 
-    expect(files).toEqual([{ buffer: Buffer.from(JPEG), filename: 'cat.jpg', mimetype: 'image/jpeg' }]);
+    expect(files).toEqual([
+      {
+        url: cat.publicUrl,
+        filename: 'cat.jpg',
+        mimetype: 'image/jpeg',
+        size: JPEG.length,
+        thumbnailUrl: thumbnail.publicUrl,
+      },
+    ]);
+    expect(getObject).toHaveBeenCalledTimes(1);
+    expect(getObject).toHaveBeenCalledWith(`${ID}.jpg`, expect.objectContaining({ method: 'HEAD' }));
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 
-  it('reads all files of a post or none: a file that is gone fails the read, naming it', async () => {
+  it('checks all files of a post or none: a file that is gone fails the check, naming it', async () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
     const gone = { ...cat, publicUrl: `https://mb.example/media/${'Z'.repeat(22)}.jpg`, originalFilename: 'dog.jpg' };
 
-    await expect(readMediaFiles([cat, gone])).rejects.toThrow(
+    await expect(checkMediaFiles([cat, gone])).rejects.toThrow(
       'Could not read "dog.jpg": the file is gone (uploaded files are deleted 7 days after upload)'
     );
+  });
+
+  it('streams a file to a temporary file for X, which the caller deletes', async () => {
+    const [file] = await checkMediaFiles([cat]);
+
+    const filePath = await downloadMediaFile(file);
+
+    try {
+      expect(path.dirname(filePath)).toBe(os.tmpdir());
+      expect(filePath).toMatch(/mockingbird-publish-[A-Za-z0-9_-]{22}\.jpg$/);
+      expect(new Uint8Array(await readFile(filePath))).toEqual(JPEG);
+    } finally {
+      await unlink(filePath);
+    }
+  });
+
+  it('names the file and leaves nothing behind when the download fails', async () => {
+    const [file] = await checkMediaFiles([cat]);
+    clearBucket();
+    const before = readdirSync(os.tmpdir()).filter((f) => f.startsWith('mockingbird-publish-'));
+
+    await expect(downloadMediaFile(file)).rejects.toThrow('Could not read "cat.jpg": the file is gone');
+    expect(readdirSync(os.tmpdir()).filter((f) => f.startsWith('mockingbird-publish-'))).toEqual(before);
   });
 });

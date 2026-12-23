@@ -185,10 +185,17 @@ export interface ApiResponse {
   results?: SuccessfulPublishResult[];
 }
 
+/**
+ * A media file of a post, checked to be in the media store (checkMediaFiles).
+ * Holds no bytes: Facebook fetches `url` itself, X streams it to a temporary file.
+ */
 export interface MediaFile {
-  buffer: Buffer;
+  /** Public URL in our media store, <NEXTAUTH_URL>/media/<id>.<ext>. */
+  url: string;
   filename: string;
   mimetype: string;
+  /** Bytes, as the media store reports them. */
+  size?: number;
   /** Videos only: URL of the custom thumbnail. */
   thumbnailUrl?: string;
 }

@@ -1,16 +1,16 @@
 jest.mock('@/lib/publish/orchestrator', () => ({ executePublish: jest.fn() }));
 jest.mock('@/lib/publish/services/tokenService', () => ({ fetchAllTokens: jest.fn() }));
-jest.mock('@/lib/publish/mediaFiles', () => ({ readMediaFiles: jest.fn() }));
+jest.mock('@/lib/publish/mediaFiles', () => ({ checkMediaFiles: jest.fn() }));
 
 import type { Pool } from 'pg';
 import { executePublish } from '@/lib/publish/orchestrator';
 import { fetchAllTokens } from '@/lib/publish/services/tokenService';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles } from '@/lib/publish/mediaFiles';
 import { retryFailedDestinations } from '@/lib/publish/services/retryService';
 
 const mockExecute = executePublish as jest.Mock;
 const mockTokens = fetchAllTokens as jest.Mock;
-const mockMedia = readMediaFiles as jest.Mock;
+const mockMedia = checkMediaFiles as jest.Mock;
 
 const image = { publicId: 'img1', publicUrl: 'https://mb.example/media/AbCdEfGhIjKlMnOpQrStUv.jpg', resourceType: 'image', format: 'jpg', originalFilename: 'a.jpg' };
 
@@ -40,7 +40,7 @@ const updateCall = (query: jest.Mock) => query.mock.calls.find(([sql]) => (sql a
 describe('retryFailedDestinations', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockMedia.mockResolvedValue([{ buffer: Buffer.from('x') }]);
+    mockMedia.mockResolvedValue([{ url: image.publicUrl, filename: 'a.jpg', mimetype: 'image/jpeg' }]);
     mockTokens.mockResolvedValue({ facebookTokens: [], twitterTokens: [{}], instagramFeedTokens: [], instagramStoryTokens: [], telegramTokens: [{}] });
   });
 
@@ -56,7 +56,7 @@ describe('retryFailedDestinations', () => {
     expect(outcome).toEqual(expect.objectContaining({ ok: true, publish_status: 'success', retried: 2, succeeded: 2 }));
     expect(mockTokens).toHaveBeenCalledWith(pool, '7', [], ['x1'], [], [], ['tg1'], [], [], [], expect.anything());
     expect(mockExecute).toHaveBeenCalledWith(
-      expect.objectContaining({ text: 'hello world', media: [image], mediaFiles: [{ buffer: Buffer.from('x') }] })
+      expect.objectContaining({ text: 'hello world', media: [image], mediaFiles: [{ url: image.publicUrl, filename: 'a.jpg', mimetype: 'image/jpeg' }] })
     );
 
     const [, params] = updateCall(query);

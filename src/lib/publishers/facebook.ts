@@ -73,41 +73,41 @@ export class FacebookPublisher {
     }
   }
 
+  /**
+   * Hands a file to Facebook by its public URL in our media store; Facebook
+   * downloads it itself (as Instagram does), so the app never holds the file.
+   */
   private async uploadMediaToFacebook(
-    pageId: string, 
-    accessToken: string, 
+    pageId: string,
+    accessToken: string,
     file: MediaFile,
     publishNow = false,
     description?: string
   ): Promise<string> {
-    logger.info(`Uploading media to Facebook page: ${pageId}`, { 
-      filename: file.filename, 
+    logger.info(`Uploading media to Facebook page: ${pageId}`, {
+      filename: file.filename,
       mimetype: file.mimetype,
-      size: file.buffer.length,
+      size: file.size,
       publishNow,
     });
 
-    const formData = new FormData();
-    formData.append('source', file.buffer, {
-      filename: file.filename,
-      contentType: file.mimetype,
-    });
-
     const isVideo = file.mimetype.startsWith('video/');
-    const endpoint = isVideo 
+    const endpoint = isVideo
       ? `https://graph.facebook.com/v19.0/${pageId}/videos`
       : `https://graph.facebook.com/v19.0/${pageId}/photos`;
 
+    const body: Record<string, unknown> = {
+      [isVideo ? 'file_url' : 'url']: file.url,
+      published: publishNow,
+    };
     if (description) {
-      formData.append(isVideo ? 'description' : 'caption', description);
+      body[isVideo ? 'description' : 'caption'] = description;
     }
 
-    formData.append('published', publishNow ? 'true' : 'false');
-
     try {
-      const response = await axios.post(endpoint, formData, {
+      const response = await axios.post(endpoint, body, {
         headers: {
-          ...formData.getHeaders(),
+          'Content-Type': 'application/json',
           Authorization: `Bearer ${accessToken}`,
         },
       });

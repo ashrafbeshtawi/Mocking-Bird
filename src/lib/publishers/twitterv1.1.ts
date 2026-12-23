@@ -1,6 +1,8 @@
+import { unlink } from 'fs/promises';
 import { Pool } from 'pg';
 import { TwitterApi } from 'twitter-api-v2';
 import { MediaFile } from '@/types/interfaces';
+import { downloadMediaFile } from '@/lib/publish/mediaFiles';
 import { SendTweetV2Params } from 'twitter-api-v2/dist/esm/types/v2/tweet.definition.v2';
 import { createLogger } from '@/lib/logger';
 
@@ -93,21 +95,62 @@ export class TwitterPublisherV1 {
     const successful: TwitterPublishResult[] = [];
     const failed: TwitterPublishError[] = [];
 
+    // X needs the bytes: each file is streamed from the bucket to a temporary file
+    // once, and uploadMedia reads it from there in chunks, so no file is ever held
+    // in memory as a whole.
+    let paths: string[];
+    try {
+      paths = await this.downloadAll(mediaFiles ?? []);
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      logger.error('Could not prepare the media files for X', error);
+      return {
+        successful,
+        failed: tokens.map((account) => ({ platform: 'x' as const, account_id: account.x_user_id, error: { message } })),
+      };
+    }
+
+    try {
+      await this.publishWithFiles(text, tokens, mediaFiles ?? [], paths, successful, failed);
+    } finally {
+      await Promise.all(paths.map((p) => unlink(p).catch(() => {})));
+    }
+
+    return { successful, failed };
+  }
+
+  /** Temporary copies of the files, in order; on failure none is left behind. */
+  private async downloadAll(files: MediaFile[]): Promise<string[]> {
+    const paths: string[] = [];
+    try {
+      for (const file of files) {
+        paths.push(await downloadMediaFile(file));
+      }
+      return paths;
+    } catch (error) {
+      await Promise.all(paths.map((p) => unlink(p).catch(() => {})));
+      throw error;
+    }
+  }
+
+  private async publishWithFiles(
+    text: string,
+    tokens: TwitterAccountTokenV1[],
+    mediaFiles: MediaFile[],
+    paths: string[],
+    successful: TwitterPublishResult[],
+    failed: TwitterPublishError[]
+  ): Promise<void> {
     for (const account of tokens) {
       try {
         const client = this.getClient(account);
 
         // Upload media if provided
         let mediaIds: string[] = [];
-        if (mediaFiles && mediaFiles.length > 0) {
-          logger.info(`Uploading ${mediaFiles.length} media files for Twitter v1.1`);
+        if (paths.length > 0) {
+          logger.info(`Uploading ${paths.length} media files for Twitter v1.1`);
           mediaIds = await Promise.all(
-            mediaFiles.map(async (file) => {
-              const mediaId = await client.v1.uploadMedia(file.buffer, {
-                mimeType: file.mimetype,
-              });
-              return mediaId;
-            })
+            paths.map((filePath, i) => client.v1.uploadMedia(filePath, { mimeType: mediaFiles[i].mimetype }))
           );
           logger.info(`Uploaded ${mediaIds.length} media files`);
         }
@@ -159,7 +202,5 @@ export class TwitterPublisherV1 {
         });
       }
     }
-
-    return { successful, failed };
   }
 }

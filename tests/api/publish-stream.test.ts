@@ -9,7 +9,7 @@ jest.mock('@/lib/publish/validators/requestValidator', () => ({
 }));
 
 jest.mock('@/lib/publish/mediaFiles', () => ({
-  readMediaFiles: jest.fn(),
+  checkMediaFiles: jest.fn(),
 }));
 
 jest.mock('@/lib/publish/services/tokenService', () => ({
@@ -44,12 +44,12 @@ import { POST } from '@/app/api/publish/stream/route';
 import { parsePublishRequest } from '@/lib/publish/validators/requestValidator';
 import { savePublishReport } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ExecutePublishOptions } from '@/lib/publish/orchestrator';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles } from '@/lib/publish/mediaFiles';
 
 const mockParse = parsePublishRequest as jest.Mock;
 const mockSave = savePublishReport as jest.Mock;
 const mockExecute = executePublishWithProgress as jest.Mock;
-const mockRead = readMediaFiles as jest.Mock;
+const mockRead = checkMediaFiles as jest.Mock;
 
 const parsedData = {
   text: 'hello',
