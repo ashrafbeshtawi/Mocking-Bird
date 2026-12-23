@@ -1,0 +1,254 @@
+import { randomBytes } from 'crypto';
+import { open, unlink } from 'fs/promises';
+import os from 'os';
+import path from 'path';
+import { readEnvNumber } from '@/lib/env';
+import { deleteObject, getObject, putObject } from './bucket';
+
+/**
+ * Uploaded media lives in our own S3 bucket (bucket.ts): one object per upload,
+ * named `<id>.<ext>` with a random, unguessable id, and served publicly by this
+ * app at /media/<id>.<ext>. This module only touches the bucket (no database),
+ * so publishers can use it.
+ */
+
+/** URL path prefix media is served under (src/app/media/[file]/route.ts). */
+export const MEDIA_PATH_PREFIX = '/media/';
+
+export type MediaResourceType = 'image' | 'video';
+
+interface MediaType {
+  ext: string;
+  mime: string;
+  resourceType: MediaResourceType;
+}
+
+/** The only types we store and serve; anything else is refused at upload. */
+export const MEDIA_TYPES: readonly MediaType[] = [
+  { ext: 'jpg', mime: 'image/jpeg', resourceType: 'image' },
+  { ext: 'png', mime: 'image/png', resourceType: 'image' },
+  { ext: 'webp', mime: 'image/webp', resourceType: 'image' },
+  { ext: 'gif', mime: 'image/gif', resourceType: 'image' },
+  { ext: 'mp4', mime: 'video/mp4', resourceType: 'video' },
+  { ext: 'mov', mime: 'video/quicktime', resourceType: 'video' },
+  { ext: 'webm', mime: 'video/webm', resourceType: 'video' },
+];
+
+export const findMediaTypeByMime = (mime: string): MediaType | undefined =>
+  MEDIA_TYPES.find((t) => t.mime === mime.split(';')[0].trim().toLowerCase());
+
+export const findMediaTypeByExt = (ext: string): MediaType | undefined => MEDIA_TYPES.find((t) => t.ext === ext);
+
+const MB = 1024 * 1024;
+
+/** Largest upload accepted per resource type (MEDIA_MAX_IMAGE_MB / MEDIA_MAX_VIDEO_MB). */
+export function getMaxBytes(resourceType: MediaResourceType): number {
+  return resourceType === 'video' ? readEnvNumber('MEDIA_MAX_VIDEO_MB', 512) * MB : readEnvNumber('MEDIA_MAX_IMAGE_MB', 25) * MB;
+}
+
+/**
+ * Most a single user may have stored at once (MEDIA_MAX_USER_MB, default 2048).
+ * Anyone can sign in, and the files sit on the same disk as Postgres and the
+ * other services, so one account must not be able to fill it.
+ */
+export function getMaxUserBytes(): number {
+  return readEnvNumber('MEDIA_MAX_USER_MB', 2048) * MB;
+}
+
+// 16 random bytes as base64url: 22 characters, 128 bits, not guessable.
+const ID_PATTERN = /^[A-Za-z0-9_-]{22}$/;
+const FILE_NAME_PATTERN = /^([A-Za-z0-9_-]{22})\.([a-z0-9]{2,5})$/;
+
+export const generateMediaId = (): string => randomBytes(16).toString('base64url');
+
+export interface MediaFileRef {
+  id: string;
+  ext: string;
+}
+
+/** `<id>.<ext>` of a media file name we could have written. Throws for any other name. */
+export function parseMediaFileName(name: string): MediaFileRef {
+  const match = FILE_NAME_PATTERN.exec(name);
+  if (!match || !findMediaTypeByExt(match[2])) {
+    throw new Error(`"${name}" is not a media file name (<22-character id>.<${MEDIA_TYPES.map((t) => t.ext).join('|')}>)`);
+  }
+  return { id: match[1], ext: match[2] };
+}
+
+/** Bucket key of a media file. Only validated ids and known extensions get here. */
+export function buildMediaKey({ id, ext }: MediaFileRef): string {
+  if (!ID_PATTERN.test(id) || !findMediaTypeByExt(ext)) {
+    throw new Error('Invalid media file reference');
+  }
+  return `${id}.${ext}`;
+}
+
+/** Start of every public media URL on NEXTAUTH_URL, e.g. https://mockingbird.datenflow.de/media/ */
+function buildMediaUrlPrefix(): string {
+  return new URL(MEDIA_PATH_PREFIX, process.env.NEXTAUTH_URL).href;
+}
+
+/** Public URL of a media file, e.g. https://mockingbird.datenflow.de/media/<id>.mp4 */
+export function buildMediaPublicUrl(ref: MediaFileRef): string {
+  return buildMediaUrlPrefix() + buildMediaKey(ref);
+}
+
+/** Whether a URL starts with our public media prefix; parseOwnMediaUrl checks the rest. */
+export const isOwnMediaUrl = (url: string): boolean => url.startsWith(buildMediaUrlPrefix());
+
+/**
+ * The media file one of our media URLs points to. The URL must be exactly what
+ * buildMediaPublicUrl builds: our media prefix, then `<id>.<ext>`. Throws for any
+ * other URL.
+ */
+export function parseOwnMediaUrl(url: string): MediaFileRef {
+  const prefix = buildMediaUrlPrefix();
+  if (!url.startsWith(prefix)) throw new Error(`${url} is not a media URL of this app (${prefix}<id>.<ext>)`);
+  return parseMediaFileName(url.slice(prefix.length));
+}
+
+/**
+ * The bucket's answer for a stored file: 200 with the bytes, 206 or 416 for a
+ * Range header, 404 when it is gone. The caller reads or cancels the body.
+ */
+export function getMediaObject(
+  ref: MediaFileRef,
+  options: { method?: 'GET' | 'HEAD'; range?: string | null } = {}
+): Promise<Response> {
+  return getObject(buildMediaKey(ref), options);
+}
+
+/**
+ * One of our media URLs, read from the bucket rather than downloaded from our
+ * public URL: 200 with the file's type, or the bucket's error status. Throws for
+ * any other URL, so the server never downloads from a URL a client sent.
+ */
+export async function fetchMedia(url: string): Promise<Response> {
+  const ref = parseOwnMediaUrl(url);
+  const response = await getMediaObject(ref);
+  if (!response.ok) {
+    await response.body?.cancel();
+    return new Response(null, { status: response.status, statusText: response.statusText });
+  }
+  const headers = new Headers({ 'content-type': findMediaTypeByExt(ref.ext)!.mime });
+  const length = response.headers.get('content-length');
+  if (length) headers.set('content-length', length);
+  return new Response(response.body, { status: 200, headers });
+}
+
+
+/** An upload that cannot be stored; `status` is the HTTP status to answer with. */
+export class MediaError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+    this.name = 'MediaError';
+  }
+}
+
+const startsWith = (bytes: Uint8Array, signature: number[], offset = 0) =>
+  bytes.length >= offset + signature.length && signature.every((b, i) => bytes[offset + i] === b);
+const toAsciiBytes = (s: string) => [...s].map((c) => c.charCodeAt(0));
+
+/**
+ * Whether the first bytes of a file match its declared type, so a script or HTML
+ * page cannot be stored under an image or video type.
+ */
+export function matchesSignature(head: Uint8Array, mime: string): boolean {
+  switch (mime) {
+    case 'image/jpeg':
+      return startsWith(head, [0xff, 0xd8, 0xff]);
+    case 'image/png':
+      return startsWith(head, [0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    case 'image/gif':
+      return startsWith(head, toAsciiBytes('GIF87a')) || startsWith(head, toAsciiBytes('GIF89a'));
+    case 'image/webp':
+      return startsWith(head, toAsciiBytes('RIFF')) && startsWith(head, toAsciiBytes('WEBP'), 8);
+    case 'video/webm':
+      return startsWith(head, [0x1a, 0x45, 0xdf, 0xa3]);
+    case 'video/mp4':
+    case 'video/quicktime':
+      // ISO base media: a box size, then the box type (ftyp; old QuickTime files may start with other atoms)
+      return ['ftyp', 'moov', 'mdat', 'wide', 'free', 'skip'].some((box) => startsWith(head, toAsciiBytes(box), 4));
+    default:
+      return false;
+  }
+}
+
+/** The stored type a file's first bytes reveal, for downloads with a missing or generic Content-Type. */
+export function sniffMime(head: Uint8Array): string | undefined {
+  return ['image/jpeg', 'image/png', 'image/gif', 'image/webp', 'video/webm', 'video/mp4'].find((mime) =>
+    matchesSignature(head, mime)
+  );
+}
+
+const SIGNATURE_BYTES = 12;
+
+/**
+ * Stores a stream as `<id>.<ext>` in the bucket. The stream goes to a temporary
+ * file first and only reaches the bucket once it is complete and checked, so a
+ * refused or half-sent upload never gets there. Aborts with a 413 MediaError as
+ * soon as the stream passes `maxBytes`, and with a 415 when the content does not
+ * match `mime`. Returns the size in bytes. `tooLargeMessage` replaces the 413
+ * message when the limit is not the per-file one.
+ */
+export async function writeMediaFile(
+  ref: MediaFileRef,
+  body: ReadableStream<Uint8Array>,
+  { mime, maxBytes, tooLargeMessage }: { mime: string; maxBytes: number; tooLargeMessage?: string }
+): Promise<number> {
+  const key = buildMediaKey(ref);
+  // ponytail: staged on local disk so size and type are checked before upload; stream to S3 multipart if disk I/O matters
+  const partPath = path.join(os.tmpdir(), `mockingbird-${key}.part`);
+
+  // A file handle rather than a write stream: it is open before the first byte and
+  // closed before the `.part` file is removed, so nothing is left behind.
+  const out = await open(partPath, 'wx');
+  let isClosed = false;
+  const close = async () => {
+    if (isClosed) return;
+    isClosed = true;
+    await out.close();
+  };
+
+  const reader = body.getReader();
+  let size = 0;
+  let head = new Uint8Array(0);
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        throw new MediaError(tooLargeMessage ?? `The file is larger than ${Math.round(maxBytes / MB)} MB.`, 413);
+      }
+      if (head.length < SIGNATURE_BYTES) {
+        const merged = new Uint8Array(head.length + value.byteLength);
+        merged.set(head);
+        merged.set(value, head.length);
+        head = merged.subarray(0, SIGNATURE_BYTES);
+        if (head.length >= SIGNATURE_BYTES && !matchesSignature(head, mime)) {
+          throw new MediaError(`The file content is not a valid ${mime} file.`, 415);
+        }
+      }
+      await out.write(value);
+    }
+    if (size === 0) throw new MediaError('The file is empty.', 400);
+    if (head.length < SIGNATURE_BYTES && !matchesSignature(head, mime)) {
+      throw new MediaError(`The file content is not a valid ${mime} file.`, 415);
+    }
+    await close();
+    await putObject(key, partPath, mime);
+    return size;
+  } catch (error) {
+    reader.cancel().catch(() => {});
+    throw error;
+  } finally {
+    await close().catch(() => {});
+    await unlink(partPath).catch(() => {});
+  }
+}
+
+/** Deletes stored files; a file that is already gone is fine. */
+export async function deleteMediaFiles(refs: MediaFileRef[]): Promise<void> {
+  await Promise.all(refs.map((ref) => deleteObject(buildMediaKey(ref))));
+}

@@ -1,11 +1,6 @@
 import { Pool } from 'pg';
 
-// Ensure the DATABASE_STRING environment variable is set
-if (!process.env.DATABASE_STRING) {
-  throw new Error('DATABASE_STRING is not set in environment variables');
-}
-
-// Create a single instance of the PostgreSQL pool
+// Create a single instance of the PostgreSQL pool (DATABASE_STRING is checked at startup, src/lib/env.ts)
 const pool = new Pool({
   connectionString: process.env.DATABASE_STRING,
   // You can add other pool configurations here, e.g., max, idleTimeoutMillis

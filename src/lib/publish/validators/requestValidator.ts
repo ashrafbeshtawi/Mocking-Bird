@@ -1,4 +1,5 @@
-import { PublishRequest, CloudinaryMediaInfo, MediaThumbnail } from '../types';
+import { PublishRequest, MediaInfo, MediaThumbnail } from '../types';
+import { parseOwnMediaUrl } from '@/lib/media/files';
 import { parseContentSelection } from '../contentRules';
 import { youtubeTitleError } from '@/lib/youtube';
 import { parseTikTokSettings, tiktokSettingsError } from '@/lib/tiktok';
@@ -125,7 +126,7 @@ export function validateAccountArrays(
 }
 
 /** The thumbnail of a video item when it is well-formed; images and malformed thumbnails get none. */
-function parseThumbnail(item: CloudinaryMediaInfo): MediaThumbnail | undefined {
+function parseThumbnail(item: MediaInfo): MediaThumbnail | undefined {
   const thumbnail = item.thumbnail as Partial<MediaThumbnail> | undefined;
   return item.resourceType === 'video' &&
     typeof thumbnail?.publicId === 'string' &&
@@ -136,14 +137,15 @@ function parseThumbnail(item: CloudinaryMediaInfo): MediaThumbnail | undefined {
 }
 
 /**
- * Validates Cloudinary media info
+ * Validates the media items. Every file, thumbnails included, must be one uploaded to
+ * this app, since the publishers read it from our media store.
  */
-function validateCloudinaryMedia(media: unknown[]): ValidationResult<CloudinaryMediaInfo[]> {
+function validateMedia(media: unknown[]): ValidationResult<MediaInfo[]> {
   if (!Array.isArray(media)) {
     return { success: true, data: [] };
   }
 
-  const validMedia: CloudinaryMediaInfo[] = [];
+  const validMedia: MediaInfo[] = [];
   for (const item of media) {
     if (
       typeof item === 'object' &&
@@ -152,13 +154,19 @@ function validateCloudinaryMedia(media: unknown[]): ValidationResult<CloudinaryM
       'publicUrl' in item &&
       'resourceType' in item
     ) {
-      const mediaItem = item as CloudinaryMediaInfo;
+      const mediaItem = item as MediaInfo;
       if (
         typeof mediaItem.publicId === 'string' &&
         typeof mediaItem.publicUrl === 'string' &&
         (mediaItem.resourceType === 'image' || mediaItem.resourceType === 'video')
       ) {
         const thumbnail = parseThumbnail(mediaItem);
+        try {
+          parseOwnMediaUrl(mediaItem.publicUrl);
+          if (thumbnail) parseOwnMediaUrl(thumbnail.publicUrl);
+        } catch (error) {
+          return { success: false, error: `Media "${mediaItem.originalFilename || mediaItem.publicUrl}": ${(error as Error).message}` };
+        }
         validMedia.push({
           publicId: mediaItem.publicId,
           publicUrl: mediaItem.publicUrl,
@@ -167,10 +175,6 @@ function validateCloudinaryMedia(media: unknown[]): ValidationResult<CloudinaryM
           width: mediaItem.width,
           height: mediaItem.height,
           originalFilename: mediaItem.originalFilename || 'unknown',
-          ...(mediaItem.resourceType === 'video' &&
-            typeof mediaItem.duration === 'number' &&
-            Number.isFinite(mediaItem.duration) &&
-            mediaItem.duration > 0 && { duration: mediaItem.duration }),
           ...(thumbnail && { thumbnail }),
         });
       }
@@ -233,8 +237,8 @@ export async function parsePublishRequest(
     return { success: false, error: settingsError };
   }
 
-  const mediaValidation = validateCloudinaryMedia(
-    Array.isArray(data.cloudinaryMedia) ? data.cloudinaryMedia : []
+  const mediaValidation = validateMedia(
+    Array.isArray(data.media) ? data.media : []
   );
 
   if (!mediaValidation.success) {
@@ -255,7 +259,7 @@ export async function parsePublishRequest(
       youtubeTitle,
       tiktokAccounts,
       tiktokSettings,
-      cloudinaryMedia: mediaValidation.data || [],
+      media: mediaValidation.data || [],
       contentSelection: parseContentSelection(data.contentSelection),
     },
   };

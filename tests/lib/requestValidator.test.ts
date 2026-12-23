@@ -18,44 +18,44 @@ describe('hasAnyDestination', () => {
   });
 });
 
-describe('parsePublishRequest media thumbnails', () => {
-  const thumbnail = { publicId: 'thumb1', publicUrl: 'https://res.cloudinary.com/thumb1.jpg' };
+describe('parsePublishRequest media', () => {
+  const thumbnail = { publicId: 'thumb1', publicUrl: `https://mb.example/media/${'t'.repeat(22)}.jpg` };
   const item = (resourceType: 'image' | 'video', extra: object) => ({
     publicId: 'm1',
-    publicUrl: 'https://res.cloudinary.com/m1',
+    publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`,
     resourceType,
     ...extra,
   });
 
   it('keeps the thumbnail of a video', async () => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [item('video', { thumbnail })] });
+    const { media } = await parsed({ media: [item('video', { thumbnail })] });
 
-    expect(cloudinaryMedia[0].thumbnail).toEqual(thumbnail);
+    expect(media[0].thumbnail).toEqual(thumbnail);
   });
 
   it.each([
     ['an image', item('image', { thumbnail })],
     ['a video with a malformed thumbnail', item('video', { thumbnail: { publicUrl: 42 } })],
-  ])('drops the thumbnail of %s', async (_case, media) => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [media] });
+  ])('drops the thumbnail of %s', async (_case, input) => {
+    const { media } = await parsed({ media: [input] });
 
-    expect(cloudinaryMedia).toHaveLength(1);
-    expect(cloudinaryMedia[0]).not.toHaveProperty('thumbnail');
+    expect(media).toHaveLength(1);
+    expect(media[0]).not.toHaveProperty('thumbnail');
   });
+});
 
-  it('keeps the duration of a video', async () => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [item('video', { duration: 12.5 })] });
-
-    expect(cloudinaryMedia[0].duration).toBe(12.5);
-  });
+describe('parsePublishRequest media URLs', () => {
+  const item = { publicId: 'm1', publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`, resourceType: 'video', originalFilename: 'clip.mp4' };
 
   it.each([
-    ['an image', item('image', { duration: 12 })],
-    ['a video with a non-numeric duration', item('video', { duration: '12' })],
-    ['a video with a negative duration', item('video', { duration: -1 })],
-  ])('drops the duration of %s', async (_case, media) => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [media] });
+    ['a file on another host', { ...item, publicUrl: 'https://cdn.example/clip.mp4' }],
+    ['a thumbnail on another host', { ...item, thumbnail: { publicId: 't1', publicUrl: 'https://cdn.example/t1.jpg' } }],
+  ])('refuses %s', async (_case, input) => {
+    const result = await parsePublishRequest({ text: 'hi', media: [input] });
 
-    expect(cloudinaryMedia[0]).not.toHaveProperty('duration');
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/^Media "clip\.mp4": https:\/\/cdn\.example\/\S+ is not a media URL of this app/),
+    });
   });
 });

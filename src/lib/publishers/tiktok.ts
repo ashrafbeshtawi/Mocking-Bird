@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
+import { parseOwnMediaUrl } from '@/lib/media/files';
 import {
   TIKTOK_API_URL,
   TIKTOK_REVOKE_URL,
@@ -13,14 +14,14 @@ import {
 const logger = createLogger('TikTokPublisher');
 
 const CAPTION_MAX = 2200;
-const MB = 1024 * 1024;
-// TikTok takes a video of up to 64 MB in one chunk; larger ones go in chunks of 5–64 MB.
-const SINGLE_CHUNK_MAX = 64 * MB;
-const CHUNK_SIZE = 10 * MB;
+const PHOTO_DESCRIPTION_MAX = 4000;
+export const TIKTOK_MAX_PHOTOS = 35;
+// The image types TikTok photo posts accept.
+const TIKTOK_PHOTO_FORMATS = ['jpg', 'webp'];
 // Refresh tokens this close to expiry, so they cannot lapse mid-upload.
 const TOKEN_EXPIRY_MARGIN_MS = 5 * 60_000;
 
-/** How often and how long to ask TikTok whether an uploaded video was published. */
+/** How often and how long to ask TikTok whether a post was published. */
 export interface TikTokStatusPolling {
   intervalMs: number;
   timeoutMs: number;
@@ -29,7 +30,7 @@ export interface TikTokStatusPolling {
 const DEFAULT_STATUS_POLLING: TikTokStatusPolling = { intervalMs: 3_000, timeoutMs: 120_000 };
 
 export const TIKTOK_STILL_PROCESSING_WARNING =
-  'TikTok is still processing the video. It should appear on the account shortly; check TikTok before posting it again.';
+  'TikTok is still processing the post. It should appear on the account shortly; check TikTok before posting it again.';
 
 export interface TikTokAccountToken {
   open_id: string;
@@ -43,7 +44,7 @@ export interface TikTokPublishOptions {
   /** The post text, used as the video's caption. */
   text: string;
   settings: TikTokPostSettings;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface TikTokPublishResult {
@@ -51,11 +52,11 @@ export interface TikTokPublishResult {
   account_id: string;
   name: string;
   /**
-   * The public TikTok post id once TikTok has published the video; otherwise (private
+   * The public TikTok post id once TikTok has published the post; otherwise (private
    * visibility, or still processing) TikTok's publish_id.
    */
   post_id: string;
-  /** Set when TikTok had not finished processing the video when MockingBird stopped waiting. */
+  /** Set when TikTok had not finished processing the post when MockingBird stopped waiting. */
   warning?: string;
 }
 
@@ -72,7 +73,7 @@ const TIKTOK_ERROR_HINTS: Record<string, string> = {
     'Until TikTok has audited this app, it can only post to private TikTok accounts. ' +
     'Make the account private in the TikTok app (Settings and privacy → Privacy → Private account) and choose "Only me".',
   privacy_level_option_mismatch: 'TikTok does not allow the chosen visibility for this account. Choose another one.',
-  // fail_reason values reported by /v2/post/publish/status/fetch/ after the upload.
+  // fail_reason values reported by /v2/post/publish/status/fetch/ after the post starts.
   spam_risk_too_many_posts: 'The account has reached TikTok\'s daily post limit. Try again tomorrow.',
   spam_risk_user_banned_from_posting: 'TikTok has blocked this account from posting. Check the account in the TikTok app.',
   spam_risk_text: 'TikTok flagged the caption as spam. Change the text and try again.',
@@ -81,7 +82,7 @@ const TIKTOK_ERROR_HINTS: Record<string, string> = {
   file_format_check_failed: 'TikTok does not accept this video format. Use an MP4 (H.264), WebM or MOV file.',
   frame_rate_check_failed: 'TikTok does not accept the video\'s frame rate. Use a video between 23 and 60 FPS.',
   picture_size_check_failed: 'TikTok does not accept the video\'s resolution. Use a video at least 360 pixels on each side.',
-  video_pull_failed: 'TikTok could not read the uploaded video. Try again.',
+  video_pull_failed: 'TikTok could not download the media from MockingBird. Try again.',
   publish_cancelled: 'The post was cancelled on TikTok.',
   auth_removed: 'The account removed MockingBird\'s access while the video was processing. Reconnect it on the dashboard.',
   internal: 'TikTok had an internal error. Try again later.',
@@ -115,12 +116,19 @@ interface TikTokEnvelope<T> {
 }
 
 /**
- * How a video of `size` bytes is split for TikTok's FILE_UPLOAD: one chunk up to
- * 64 MB, otherwise 10 MB chunks where the last one also carries the remainder.
+ * Throws unless the photos can make a TikTok photo post: TikTok only pulls photos
+ * from a verified domain, so they must be in our media store, as JPEG or WebP.
  */
-export function chunkPlan(size: number): { chunkSize: number; totalChunkCount: number } {
-  if (size <= SINGLE_CHUNK_MAX) return { chunkSize: size, totalChunkCount: 1 };
-  return { chunkSize: CHUNK_SIZE, totalChunkCount: Math.floor(size / CHUNK_SIZE) };
+function checkPhotos(photos: MediaInfo[]): void {
+  if (photos.length > TIKTOK_MAX_PHOTOS) {
+    throw new Error(`TikTok photo posts take at most ${TIKTOK_MAX_PHOTOS} photos.`);
+  }
+  for (const photo of photos) {
+    const ref = parseOwnMediaUrl(photo.publicUrl);
+    if (!TIKTOK_PHOTO_FORMATS.includes(ref.ext)) {
+      throw new Error(`TikTok photo posts take JPEG or WebP images only, and ${photo.originalFilename} is not one.`);
+    }
+  }
 }
 
 /** Exchanges a refresh token for a new access token (and possibly a new refresh token). */
@@ -199,7 +207,7 @@ export class TikTokPublisher {
 
     for (const token of tokens) {
       try {
-        const { postId, warning } = await this.postVideo(token, options);
+        const { postId, warning } = await this.post(token, options);
         successful.push({
           platform: 'tiktok',
           account_id: token.open_id,
@@ -239,15 +247,20 @@ export class TikTokPublisher {
     };
   }
 
-  private async postVideo(
+  /** Posts one video, or 1–35 photos, and waits for TikTok's publish status (see awaitPublish). */
+  private async post(
     token: TikTokAccountToken,
-    { text, settings, cloudinaryMedia = [] }: TikTokPublishOptions
+    { text, settings, media = [] }: TikTokPublishOptions
   ): Promise<{ postId: string; warning?: string }> {
     const settingsError = tiktokSettingsError(settings);
     if (settingsError) throw new Error(settingsError);
-    const videos = cloudinaryMedia.filter((m) => m.resourceType === 'video');
-    if (videos.length !== 1 || cloudinaryMedia.length !== 1) {
-      throw new Error('TikTok posts take exactly one video.');
+    const videos = media.filter((m) => m.resourceType === 'video');
+    const photos = media.filter((m) => m.resourceType === 'image');
+    const isPhotoPost = videos.length === 0 && photos.length > 0;
+    if (isPhotoPost) {
+      checkPhotos(photos);
+    } else if (videos.length !== 1 || media.length !== 1) {
+      throw new Error('TikTok posts take exactly one video, or up to 35 photos.');
     }
 
     // TikTok requires the latest creator info before every post; it also reports posting limits.
@@ -255,59 +268,67 @@ export class TikTokPublisher {
     if (!creator.privacyLevelOptions.includes(settings.privacyLevel as TikTokCreatorInfo['privacyLevelOptions'][number])) {
       throw new Error('This TikTok account does not allow the chosen visibility. Choose another one.');
     }
-    const duration = videos[0].duration;
-    if (typeof duration === 'number' && duration > creator.maxVideoDurationSec) {
-      throw new Error(
-        `The video is ${Math.ceil(duration)} seconds long, but TikTok allows at most ${creator.maxVideoDurationSec} seconds for this account.`
-      );
-    }
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetch(videos[0].publicUrl);
-    if (!download.ok) throw new Error(`Could not download video ${videos[0].publicUrl} (HTTP ${download.status})`);
-    const contentType = download.headers.get('content-type') ?? 'video/mp4';
-    const bytes = new Uint8Array(await download.arrayBuffer());
-    const { chunkSize, totalChunkCount } = chunkPlan(bytes.byteLength);
+    if (isPhotoPost) return this.awaitPublish(token, await this.postPhotos(accessToken, creator, text, settings, photos));
 
-    const { publish_id, upload_url } = await this.call<{ publish_id: string; upload_url: string }>(
+    const video = videos[0];
+    const postInfo = {
+      title: [...text].slice(0, CAPTION_MAX).join(''),
+      privacy_level: settings.privacyLevel,
+      disable_comment: creator.isCommentDisabled || !settings.allowComment,
+      disable_duet: creator.isDuetDisabled || !settings.allowDuet,
+      disable_stitch: creator.isStitchDisabled || !settings.allowStitch,
+      brand_organic_toggle: settings.isYourBrand,
+      brand_content_toggle: settings.isBrandedContent,
+    };
+
+    // Our media is on a domain verified with TikTok, so TikTok pulls it itself.
+    const { publish_id } = await this.call<{ publish_id: string }>(
       accessToken,
       '/v2/post/publish/video/init/',
-      {
-        post_info: {
-          title: [...text].slice(0, CAPTION_MAX).join(''),
-          privacy_level: settings.privacyLevel,
-          disable_comment: creator.isCommentDisabled || !settings.allowComment,
-          disable_duet: creator.isDuetDisabled || !settings.allowDuet,
-          disable_stitch: creator.isStitchDisabled || !settings.allowStitch,
-          brand_organic_toggle: settings.isYourBrand,
-          brand_content_toggle: settings.isBrandedContent,
-        },
-        source_info: { source: 'FILE_UPLOAD', video_size: bytes.byteLength, chunk_size: chunkSize, total_chunk_count: totalChunkCount },
-      },
+      { post_info: postInfo, source_info: { source: 'PULL_FROM_URL', video_url: video.publicUrl } },
       'start the upload'
     );
-
-    for (let index = 0; index < totalChunkCount; index++) {
-      const start = index * chunkSize;
-      const end = index === totalChunkCount - 1 ? bytes.byteLength : start + chunkSize;
-      const upload = await fetch(upload_url, {
-        method: 'PUT',
-        headers: {
-          'Content-Type': contentType,
-          'Content-Range': `bytes ${start}-${end - 1}/${bytes.byteLength}`,
-        },
-        body: bytes.subarray(start, end),
-      });
-      if (!upload.ok) throw new Error(`TikTok could not upload the video (HTTP ${upload.status})`);
-    }
     return this.awaitPublish(token, publish_id);
   }
 
+  /** A photo post: TikTok pulls the images from our media URLs (photos only support PULL_FROM_URL). */
+  private async postPhotos(
+    accessToken: string,
+    creator: TikTokCreatorInfo,
+    text: string,
+    settings: TikTokPostSettings,
+    photos: MediaInfo[]
+  ): Promise<string> {
+    const { publish_id } = await this.call<{ publish_id: string }>(
+      accessToken,
+      '/v2/post/publish/content/init/',
+      {
+        post_info: {
+          description: [...text].slice(0, PHOTO_DESCRIPTION_MAX).join(''),
+          privacy_level: settings.privacyLevel,
+          disable_comment: creator.isCommentDisabled || !settings.allowComment,
+          brand_organic_toggle: settings.isYourBrand,
+          brand_content_toggle: settings.isBrandedContent,
+        },
+        source_info: {
+          source: 'PULL_FROM_URL',
+          photo_cover_index: 0,
+          photo_images: photos.map((photo) => photo.publicUrl),
+        },
+        post_mode: 'DIRECT_POST',
+        media_type: 'PHOTO',
+      },
+      'start the photo post'
+    );
+    return publish_id;
+  }
+
   /**
-   * Waits until TikTok has processed an uploaded video. Throws TikTok's reason when it
-   * rejects the video. When TikTok is still processing at the deadline the upload counts
-   * as a success with a warning, since posting it again could publish it twice.
+   * Waits until TikTok has pulled and processed a post's media. Throws TikTok's reason
+   * when it rejects the post. When TikTok is still processing at the deadline the post
+   * counts as a success with a warning, since posting it again could publish it twice.
    */
   private async awaitPublish(token: TikTokAccountToken, publishId: string): Promise<{ postId: string; warning?: string }> {
     const deadline = Date.now() + this.statusPolling.timeoutMs;
@@ -323,7 +344,7 @@ export class TikTokPublisher {
           'report the post\'s status'
         );
       } catch (error) {
-        // The video is already uploaded; a status hiccup must not turn it into a failure.
+        // TikTok already has the post; a status hiccup must not turn it into a failure.
         logger.warn('Could not fetch TikTok publish status', {
           publish_id: publishId,
           error: error instanceof Error ? error.message : String(error),
@@ -333,7 +354,7 @@ export class TikTokPublisher {
       if (status?.status === 'FAILED') {
         const reason = status.fail_reason ?? 'unknown';
         const hint = TIKTOK_ERROR_HINTS[reason];
-        throw new Error(`TikTok rejected the video (${reason})${hint ? `: ${hint}` : ''}`);
+        throw new Error(`TikTok rejected the post (${reason})${hint ? `: ${hint}` : ''}`);
       }
       if (status?.status === 'PUBLISH_COMPLETE') {
         const postId = status.publicaly_available_post_id?.[0];
