@@ -48,7 +48,7 @@ describe('YouTubePublisher', () => {
 
   beforeEach(() => {
     query = jest.fn().mockResolvedValue({ rows: [] });
-    publisher = new YouTubePublisher({ query } as unknown as Pool, [0, 0, 0]);
+    publisher = new YouTubePublisher({ query } as unknown as Pool, [0, 0, 0], [0, 0, 0]);
     storeMedia(video.publicUrl, new Uint8Array([1, 2, 3]));
     fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (url) => {
       const u = String(url);
@@ -56,6 +56,9 @@ describe('YouTubePublisher', () => {
         return new Response(null, { status: 200, headers: { location: 'https://upload.youtube/session' } });
       }
       if (u === 'https://upload.youtube/session') return json({ id: 'vid-42' });
+      if (u.startsWith('https://www.googleapis.com/youtube/v3/videos?')) {
+        return json({ items: [{ processingDetails: { processingStatus: 'succeeded' } }] });
+      }
       if (u === 'https://oauth2.googleapis.com/token') return json({ access_token: 'fresh', expires_in: 3599 });
       throw new Error(`unexpected fetch ${u}`);
     });
@@ -128,6 +131,77 @@ describe('YouTubePublisher', () => {
       expect(url).toBe('https://www.googleapis.com/upload/youtube/v3/thumbnails/set?videoId=vid-42&uploadType=media');
       expect(init.headers).toMatchObject({ Authorization: 'Bearer access', 'Content-Type': 'image/jpeg' });
       expect(new Uint8Array(init.body)).toEqual(new Uint8Array([9, 9]));
+    });
+
+    const statusCalls = () => fetchMock.mock.calls.filter(([url]) => String(url).startsWith('https://www.googleapis.com/youtube/v3/videos?'));
+    const answerStatus = (...statuses: (string | Response)[]) => {
+      const defaults = fetchMock.getMockImplementation()!;
+      let checks = 0;
+      fetchMock.mockImplementation(async (url, init) => {
+        if (!String(url).startsWith('https://www.googleapis.com/youtube/v3/videos?')) return defaults(url, init);
+        const answer = statuses[Math.min(checks++, statuses.length - 1)];
+        return answer instanceof Response ? answer : json({ items: [{ processingDetails: { processingStatus: answer } }] });
+      });
+    };
+
+    it('sets the thumbnail only once YouTube has processed the video', async () => {
+      answerStatus('processing', 'processing', 'succeeded');
+
+      const { successful } = await publisher.publishToAccounts(
+        { title: '', text: '', media: [withThumbnail] },
+        [channel(3_600_000)]
+      );
+
+      expect(successful).toEqual([{ platform: 'youtube', account_id: 'UC123', name: 'Ada Videos', post_id: 'vid-42' }]);
+      expect(statusCalls()).toHaveLength(3);
+      expect(statusCalls()[0]).toEqual([
+        'https://www.googleapis.com/youtube/v3/videos?part=processingDetails&id=vid-42',
+        { headers: { Authorization: 'Bearer access' } },
+      ]);
+      const calls = fetchMock.mock.calls.map(([url]) => String(url));
+      expect(calls.findIndex((u) => u.includes('/thumbnails/set'))).toBeGreaterThan(calls.lastIndexOf(String(statusCalls()[2][0])));
+    });
+
+    it('sets the thumbnail anyway and warns when YouTube is still processing after the last check', async () => {
+      answerStatus('processing');
+
+      const { successful } = await publisher.publishToAccounts(
+        { title: '', text: '', media: [withThumbnail] },
+        [channel(3_600_000)]
+      );
+
+      expect(statusCalls()).toHaveLength(4);
+      expect(thumbnailCall()).toBeDefined();
+      expect(successful[0].warning).toBe(
+        'YouTube was still processing the video when its thumbnail was set; if it is a Short, check the thumbnail in YouTube Studio.'
+      );
+    });
+
+    it('skips the thumbnail and warns when YouTube could not process the video', async () => {
+      answerStatus('failed');
+
+      const { successful, failed } = await publisher.publishToAccounts(
+        { title: '', text: '', media: [withThumbnail] },
+        [channel(3_600_000)]
+      );
+
+      expect(failed).toEqual([]);
+      expect(thumbnailCall()).toBeUndefined();
+      expect(successful[0].warning).toBe('The video was uploaded, but YouTube could not process it (failed), so its thumbnail was not set.');
+    });
+
+    it('sets the thumbnail right away when the processing status cannot be read', async () => {
+      jest.spyOn(console, 'warn').mockImplementation(() => {});
+      answerStatus(new Response('{}', { status: 500 }));
+
+      const { successful } = await publisher.publishToAccounts(
+        { title: '', text: '', media: [withThumbnail] },
+        [channel(3_600_000)]
+      );
+
+      expect(statusCalls()).toHaveLength(1);
+      expect(thumbnailCall()).toBeDefined();
+      expect(successful).toEqual([{ platform: 'youtube', account_id: 'UC123', name: 'Ada Videos', post_id: 'vid-42' }]);
     });
 
     it('keeps the upload and warns when the channel cannot use custom thumbnails', async () => {

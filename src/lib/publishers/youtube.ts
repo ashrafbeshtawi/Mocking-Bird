@@ -9,6 +9,9 @@ const logger = createLogger('YouTubePublisher');
 
 const UPLOAD_URL = 'https://www.googleapis.com/upload/youtube/v3/videos?uploadType=resumable&part=snippet,status';
 const THUMBNAIL_URL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/set';
+const VIDEOS_URL = 'https://www.googleapis.com/youtube/v3/videos';
+// How long to wait between checks while YouTube processes an upload: every 5 s for up to 5 minutes.
+export const PROCESSING_POLL_DELAYS_MS: number[] = Array(60).fill(5_000);
 const DESCRIPTION_MAX = 5000;
 // Refresh tokens this close to expiry, so they cannot lapse mid-upload.
 const TOKEN_EXPIRY_MARGIN_MS = 5 * 60_000;
@@ -49,6 +52,8 @@ export interface YouTubePublishError {
 
 const truncate = (text: string, max: number) => [...text].slice(0, max).join('');
 
+const wait = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+
 // YouTube rejects angle brackets in titles and descriptions.
 const sanitize = (text: string) => text.replace(/</g, '‹').replace(/>/g, '›');
 
@@ -86,7 +91,11 @@ export async function revokeYouTubeTokens(refreshTokens: string[]): Promise<void
 }
 
 export class YouTubePublisher {
-  constructor(private pool: Pool, private thumbnailRetryDelaysMs = THUMBNAIL_RETRY_DELAYS_MS) {}
+  constructor(
+    private pool: Pool,
+    private thumbnailRetryDelaysMs = THUMBNAIL_RETRY_DELAYS_MS,
+    private processingPollDelaysMs = PROCESSING_POLL_DELAYS_MS
+  ) {}
 
   async getAccountTokens(userId: string, channelIds: string[]): Promise<YouTubeChannelToken[]> {
     if (channelIds.length === 0) return [];
@@ -171,6 +180,26 @@ export class YouTubePublisher {
     const { id } = (await upload.json()) as { id: string };
     if (!video.thumbnail) return { videoId: id };
 
+    // A Short only takes a custom thumbnail once YouTube has processed it: set earlier, the call succeeds
+    // and the Short keeps its own frame (https://developers.google.com/youtube/v3/docs/thumbnails/set).
+    let processingNote = '';
+    try {
+      const status = await this.waitForProcessing(accessToken, id);
+      if (status === 'failed' || status === 'terminated') {
+        return { videoId: id, warning: `The video was uploaded, but YouTube could not process it (${status}), so its thumbnail was not set.` };
+      }
+      if (status === 'processing') {
+        processingNote = 'YouTube was still processing the video when its thumbnail was set; if it is a Short, check the thumbnail in YouTube Studio.';
+      }
+    } catch (error) {
+      // Without the status, set the thumbnail right away: that still works for every video but a Short.
+      logger.warn('Could not read the YouTube processing status', {
+        channel_id: token.channel_id,
+        video_id: id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+
     const thumbnailUrl = video.thumbnail.publicUrl;
     try {
       await retryThumbnail(
@@ -184,7 +213,7 @@ export class YouTubePublisher {
             error: error instanceof Error ? error.message : String(error),
           })
       );
-      return { videoId: id };
+      return { videoId: id, ...(processingNote && { warning: processingNote }) };
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Unknown error';
       logger.warn('YouTube thumbnail was not set', { channel_id: token.channel_id, video_id: id, error: message });
@@ -193,6 +222,30 @@ export class YouTubePublisher {
         warning: `The video was uploaded, but its thumbnail was not set: ${message.replace(/\.$/, '')}. Set it by hand in YouTube Studio.`,
       };
     }
+  }
+
+  /**
+   * Checks the upload's processing status until YouTube is done with it, pausing for each delay in
+   * `processingPollDelaysMs` between checks. Returns the final status (succeeded, failed, terminated,
+   * rejected), or 'processing' when YouTube was still at it after the last check.
+   */
+  private async waitForProcessing(accessToken: string, videoId: string): Promise<string> {
+    for (const delay of [0, ...this.processingPollDelaysMs]) {
+      if (delay > 0) await wait(delay);
+      const status = await this.readProcessingStatus(accessToken, videoId);
+      // Right after the upload the video can be missing from the list or have no status yet.
+      if (status && status !== 'processing') return status;
+    }
+    return 'processing';
+  }
+
+  private async readProcessingStatus(accessToken: string, videoId: string): Promise<string | undefined> {
+    const response = await fetch(`${VIDEOS_URL}?part=processingDetails&id=${encodeURIComponent(videoId)}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) throw await this.apiError(response, 'read the processing status');
+    const body = (await response.json()) as { items?: { processingDetails?: { processingStatus?: string } }[] };
+    return body.items?.[0]?.processingDetails?.processingStatus;
   }
 
   private async setThumbnail(accessToken: string, videoId: string, thumbnailUrl: string): Promise<void> {
