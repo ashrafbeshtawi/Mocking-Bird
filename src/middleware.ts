@@ -2,8 +2,10 @@ import { NextResponse } from "next/server"
 import type { NextRequest } from "next/server"
 import { getToken } from "next-auth/jwt"
 
-// Public paths that don't require authentication
-const PUBLIC_PATHS = ["/", "/about", "/privacy", "/terms", "/impressum", "/delete-account", "/error", "/auth"]
+// Public paths that don't require authentication. /media serves uploaded files to
+// the platforms (unguessable ids); its file paths contain a dot, so the matcher
+// below already skips them and this entry only covers malformed requests.
+const PUBLIC_PATHS = ["/", "/about", "/privacy", "/terms", "/impressum", "/delete-account", "/error", "/auth", "/media"]
 
 function isPublicPath(pathname: string): boolean {
   return PUBLIC_PATHS.some(
@@ -59,5 +61,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  matcher: ["/((?!_next/static|_next/image|favicon.ico|.*\\..*).*)"],
+  // api/media/upload is excluded: Next.js buffers the body of every request the
+  // middleware runs for and truncates it at 10 MB, which would break video
+  // uploads. That route checks the session itself.
+  matcher: ["/((?!_next/static|_next/image|favicon.ico|api/media/upload|.*\\..*).*)"],
 }

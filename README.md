@@ -93,12 +93,27 @@ On the first start the app container installs dependencies into its own volume a
 
 Every push to `main` builds a multi-arch image (amd64 + arm64) and publishes it to GitHub Container Registry as `ghcr.io/ashrafbeshtawi/mocking-bird:latest` (plus a `sha-<commit>` tag) via `.github/workflows/ci.yml`. The publish jobs only run after the unit and functional test jobs pass.
 
-The container runs pending SQL migrations from `migrations/` on startup (tracked in `schema_migrations`), then starts the Next.js server on port 3000. All configuration is passed as environment variables at runtime — see `.example.env` for the full list; nothing is baked in at build time.
+The container runs pending SQL migrations from `migrations/` on startup (tracked in `schema_migrations`), then starts the Next.js server on port 3000. All configuration is passed as environment variables at runtime — see `.example.env` for the full list; nothing is baked in at build time. The server checks the required settings when it starts (`src/lib/env.ts`) and exits with a list of everything missing or malformed.
 
 ```bash
 docker build -t mockingbird .
 docker run --rm -p 3000:3000 --env-file .env mockingbird
 ```
+
+### Media storage
+
+Uploaded images and videos are stored by the app itself in an S3 bucket (Garage, self-hosted), not by an external service. Nobody reaches the bucket directly: uploads and downloads go through the app.
+
+```
+ browser ──POST /api/media/upload──▶ app ──S3 (internal network)──▶ Garage bucket
+ platforms ◀──GET /media/<id>.<ext>── app ◀─────────────────────────┘
+```
+
+- The browser streams each file to `POST /api/media/upload` (signed in; type, content and size checked on the server, `MEDIA_MAX_IMAGE_MB` / `MEDIA_MAX_VIDEO_MB`). Each user may have at most `MEDIA_MAX_USER_MB` (default 2048) stored at once, MCP downloads included, and uploads still in progress count with what they may still write (their declared size, else their per-file limit); an upload that would go over it gets 413, so one account cannot fill the host disk. The file is checked in a temporary file first and only then stored in the bucket (`S3_ENDPOINT`, `S3_BUCKET`, `S3_ACCESS_KEY_ID`, `S3_SECRET_ACCESS_KEY`) under a random 22-character id.
+- `GET /media/<id>.<ext>` serves it from the bucket without a session, with HTTP Range support, so the platforms can fetch it from `NEXTAUTH_URL`. TikTok pulls videos and photo posts from there (`PULL_FROM_URL`); the URL prefix `<NEXTAUTH_URL>/media/` must be verified in the TikTok developer portal.
+- Facebook, X, LinkedIn and YouTube read the file from the bucket instead of downloading it from the public URL. MCP drafts with media URLs are downloaded into the same store.
+- The bucket deletes every file after `MEDIA_RETENTION_DAYS` (default 7; its lifecycle rule in the deployment must use the same number), whether a draft still uses it or not. Records older than that do not count toward the quota, and every 6 hours the app deletes them. Deleting an account deletes the user's files.
+- The quota reservations live in memory, so run one app instance. The bucket is not backed up: files are short-lived by design.
 
 ## 🧪 Tests
 

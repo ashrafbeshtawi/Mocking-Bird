@@ -1,9 +1,11 @@
 jest.mock('axios');
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import axios from 'axios';
 import type { Pool } from 'pg';
 import { FacebookPublisher, type FacebookPageToken } from '@/lib/publishers/facebook';
 import type { MediaFile } from '@/types/interfaces';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 
@@ -13,20 +15,23 @@ const video: MediaFile = {
   buffer: Buffer.from('video'),
   filename: 'launch.mp4',
   mimetype: 'video/mp4',
-  thumbnailUrl: 'https://res.cloudinary.com/thumb1.jpg',
+  thumbnailUrl: buildMediaUrl('thumb1'),
 };
 
 describe('FacebookPublisher video thumbnails', () => {
   const publisher = new FacebookPublisher({} as Pool, [0, 0, 0]);
 
   beforeEach(() => {
-    jest.resetAllMocks();
+    mockedAxios.post.mockReset();
     jest.spyOn(console, 'info').mockImplementation(() => {});
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    mockedAxios.get.mockResolvedValue({ data: new Uint8Array([9, 9]).buffer });
+    storeMedia(video.thumbnailUrl!, new Uint8Array([9, 9]));
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearBucket();
+  });
 
   const postTo = (suffix: string) => mockedAxios.post.mock.calls.find(([url]) => url.endsWith(suffix));
 
@@ -37,12 +42,12 @@ describe('FacebookPublisher video thumbnails', () => {
 
     expect(failed).toEqual([]);
     expect(successful).toEqual([{ platform: 'facebook', page_id: 'p1', result: { video_posts: ['v1'] } }]);
-    expect(mockedAxios.get).toHaveBeenCalledWith(video.thumbnailUrl, { responseType: 'arraybuffer' });
     const [, form, config] = postTo('/v1/thumbnails')!;
     expect(config).toMatchObject({ headers: { Authorization: 'Bearer page-token' } });
     const body = (form as { getBuffer: () => Buffer }).getBuffer().toString();
     expect(body).toMatch(/name="is_preferred"\r\n\r\ntrue/);
     expect(body).toMatch(/name="source"; filename="thumbnail.jpg"/);
+    expect((form as { getBuffer: () => Buffer }).getBuffer().includes(Buffer.from([9, 9]))).toBe(true);
   });
 
   it('keeps the published video and warns when the thumbnail is rejected', async () => {
@@ -76,6 +81,5 @@ describe('FacebookPublisher video thumbnails', () => {
     await publisher.publishToPages({ text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }] }, [page]);
 
     expect(postTo('/thumbnails')).toBeUndefined();
-    expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 });

@@ -8,8 +8,8 @@ jest.mock('@/lib/publish/validators/requestValidator', () => ({
   hasAnyDestination: jest.fn(() => true),
 }));
 
-jest.mock('@/lib/publish/validators/mediaValidator', () => ({
-  processCloudinaryMedia: jest.fn(),
+jest.mock('@/lib/publish/mediaFiles', () => ({
+  readMediaFiles: jest.fn(),
 }));
 
 jest.mock('@/lib/publish/services/tokenService', () => ({
@@ -44,10 +44,12 @@ import { POST } from '@/app/api/publish/stream/route';
 import { parsePublishRequest } from '@/lib/publish/validators/requestValidator';
 import { savePublishReport } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ExecutePublishOptions } from '@/lib/publish/orchestrator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 
 const mockParse = parsePublishRequest as jest.Mock;
 const mockSave = savePublishReport as jest.Mock;
 const mockExecute = executePublishWithProgress as jest.Mock;
+const mockRead = readMediaFiles as jest.Mock;
 
 const parsedData = {
   text: 'hello',
@@ -61,7 +63,7 @@ const parsedData = {
   youtubeTitle: '',
   tiktokAccounts: [],
   tiktokSettings: null,
-  cloudinaryMedia: [],
+  media: [],
   contentSelection: undefined,
 };
 
@@ -128,6 +130,20 @@ describe('POST /api/publish/stream', () => {
     expect(body).toContain('bad request');
     expect(mockExecute).not.toHaveBeenCalled();
     expect(unhandled).toEqual([]);
+  });
+
+  it('sends the error and publishes nothing when a media file cannot be read', async () => {
+    mockParse.mockResolvedValue({
+      success: true,
+      data: { ...parsedData, facebookPages: ['p1'], media: [{ publicUrl: 'https://mb.example/media/x.jpg', originalFilename: 'cat.jpg' }] },
+    });
+    mockRead.mockRejectedValue(new Error('Could not read "cat.jpg": the file is gone'));
+
+    const body = await readAll(await POST(request()));
+
+    expect(body).toContain('event: error');
+    expect(body).toContain(JSON.stringify({ message: 'Could not read "cat.jpg": the file is gone' }));
+    expect(mockExecute).not.toHaveBeenCalled();
   });
 
   it('streams progress and the final result to a connected client', async () => {
