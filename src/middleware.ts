@@ -61,8 +61,8 @@ export async function middleware(request: NextRequest) {
 }
 
 export const config = {
-  // api/media/upload is excluded: Next.js buffers the body of every request the
-  // middleware runs for and truncates it at 10 MB, which would break video
-  // uploads. That route checks the session itself.
+  // api/media/upload (and its one-time links below it) is excluded: Next.js buffers
+  // the body of every request the middleware runs for and truncates it at 10 MB,
+  // which would break video uploads. Those routes authenticate themselves.
   matcher: ["/((?!_next/static|_next/image|favicon.ico|api/media/upload|.*\\..*).*)"],
 }

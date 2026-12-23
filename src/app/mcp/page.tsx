@@ -7,6 +7,7 @@ import { McpTokenCard } from '@/components/dashboard/McpTokenCard';
 const TOOLS = [
   ['list_connected_accounts', 'the connected accounts this token may use'],
   ['list_drafts / search_drafts', 'browse your drafts, paginated, optionally only the last N days'],
+  ['create_media_upload / list_media', 'upload files for your drafts through a one-time link, and list the files you uploaded'],
   ['add_draft / edit_draft / delete_draft', 'write and manage drafts: text, target accounts, media URLs'],
   ['get_publish_history', 'what was posted where and whether it succeeded, optionally only the last N days'],
 ];

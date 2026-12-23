@@ -22,12 +22,13 @@ describe('getRetentionDays', () => {
 });
 
 describe('cleanUpMedia', () => {
-  it('deletes the media rows older than MEDIA_RETENTION_DAYS and returns how many', async () => {
+  it('deletes the media rows older than MEDIA_RETENTION_DAYS and the expired upload links, and returns how many media rows', async () => {
     process.env.MEDIA_RETENTION_DAYS = '14';
     const query = jest.fn().mockResolvedValue({ rowCount: 3 });
 
     await expect(cleanUpMedia({ query } as unknown as Pool)).resolves.toBe(3);
-    expect(query).toHaveBeenCalledTimes(1);
-    expect(query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM media'), [14]);
+    expect(query).toHaveBeenCalledTimes(2);
+    expect(query).toHaveBeenCalledWith(expect.stringContaining('DELETE FROM media WHERE created_at'), [14]);
+    expect(query).toHaveBeenCalledWith('DELETE FROM media_upload_links WHERE expires_at < NOW()');
   });
 });

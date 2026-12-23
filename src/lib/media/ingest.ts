@@ -194,6 +194,7 @@ async function storeUrl(
     const existing = await findMedia(own);
     if (!existing) throw new Error('this media file no longer exists');
     if (options.thumbnail && existing.mime !== THUMBNAIL_MIME) throw new Error('thumbnails must be JPEG images');
+    if (options.thumbnail && existing.size > THUMBNAIL_MAX_BYTES) throw new Error('thumbnails must be at most 2 MB');
     if (existing.userId === userId) return existing;
     // Another user's file goes when they delete their account, so this user gets a copy
     // (its known size, so the copy reserves only that much of the user's quota)

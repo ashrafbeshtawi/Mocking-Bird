@@ -1,3 +1,5 @@
+import { createHash } from 'crypto';
+
 jest.mock('@/lib/api-auth', () => ({
   getAuthUserId: jest.fn(),
 }));
@@ -10,6 +12,7 @@ jest.mock('@/lib/db', () => ({
 jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
 
 import { POST } from '@/app/api/media/upload/route';
+import { POST as POST_WITH_LINK } from '@/app/api/media/upload/[token]/route';
 import { GET, HEAD } from '@/app/media/[file]/route';
 import { getAuthUserId } from '@/lib/api-auth';
 import pool from '@/lib/db';
@@ -239,6 +242,43 @@ describe('POST /api/media/upload', () => {
 
     expect(response.status).toBe(500);
     expect(listStoredKeys()).toEqual([]);
+  });
+});
+
+describe('POST /api/media/upload/<token> (one-time link)', () => {
+  const TOKEN = 'one-time-token';
+  const uploadWithLink = (body: Uint8Array | string, headers: Record<string, string>) =>
+    POST_WITH_LINK(new Request(`http://0.0.0.0:3000/api/media/upload/${TOKEN}`, { method: 'POST', body, headers }), {
+      params: Promise.resolve({ token: TOKEN }),
+    });
+  const claims = () => mockQuery.mock.calls.filter(([sql]) => (sql as string).startsWith('DELETE FROM media_upload_links'));
+
+  it('stores the file for the user of the link and uses the link up', async () => {
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.startsWith('DELETE FROM media_upload_links') ? { rows: [{ user_id: 77 }] } : { rows: [], rowCount: 1 }
+    );
+
+    const response = await uploadWithLink(JPEG, { 'content-type': 'image/jpeg' });
+
+    expect(response.status).toBe(201);
+    expect(claims()).toEqual([[expect.any(String), [createHash('sha256').update(TOKEN).digest('hex')]]]);
+    expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('INSERT INTO media'), expect.arrayContaining([77]));
+    expect(mockGetAuthUserId).not.toHaveBeenCalled();
+  });
+
+  it('refuses a link that is unknown, used or expired, and stores nothing', async () => {
+    const response = await uploadWithLink(JPEG, { 'content-type': 'image/jpeg' });
+
+    expect(response.status).toBe(401);
+    expect((await response.json()).error).toMatch(/create_media_upload/);
+    expect(listStoredKeys()).toEqual([]);
+  });
+
+  it('keeps the link when it refuses the request by its headers', async () => {
+    const response = await uploadWithLink('<html></html>', { 'content-type': 'text/html' });
+
+    expect(response.status).toBe(415);
+    expect(claims()).toEqual([]);
   });
 });
 
