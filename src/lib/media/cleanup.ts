@@ -3,10 +3,11 @@ import { createLogger } from '@/lib/logger';
 import { readEnvNumber } from '@/lib/env';
 
 /**
- * Periodic cleanup of the `media` table. The bucket deletes files itself (its
- * lifecycle rule); this deletes the rows older than MEDIA_RETENTION_DAYS, whose
- * files are gone. Lookups and the quota already skip those rows; the cleanup keeps
- * the table small. It touches only the database.
+ * Periodic cleanup of the media tables. The bucket deletes files itself (its
+ * lifecycle rule); this deletes the `media` rows older than MEDIA_RETENTION_DAYS,
+ * whose files are gone, and the expired one-time upload links. Lookups and the
+ * quota already skip those rows; the cleanup keeps the tables small. It touches
+ * only the database.
  *
  * Runs in the app process: started from src/instrumentation.ts every 6 hours.
  */
@@ -22,10 +23,11 @@ export function getRetentionDays(): number {
   return readEnvNumber('MEDIA_RETENTION_DAYS', DEFAULT_RETENTION_DAYS);
 }
 
-/** One cleanup pass. Returns the number of deleted rows. */
+/** One cleanup pass. Returns the number of deleted media rows. */
 export async function cleanUpMedia(pool: Pool): Promise<number> {
   const days = getRetentionDays();
   const { rowCount } = await pool.query('DELETE FROM media WHERE created_at < NOW() - make_interval(days => $1)', [days]);
+  await pool.query('DELETE FROM media_upload_links WHERE expires_at < NOW()');
   const deleted = rowCount ?? 0;
   if (deleted > 0) logger.info('Media cleanup finished', { retentionDays: days, deleted });
   return deleted;

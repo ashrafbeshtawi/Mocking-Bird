@@ -199,6 +199,46 @@ export async function findMedia(ref: MediaFileRef): Promise<(StoredMedia & { use
   };
 }
 
+/** One stored file as the MCP tool list_media shows it. */
+export interface ListedMedia {
+  url: string;
+  type: string;
+  size: number;
+  uploaded_at: Date;
+  expires_at: Date;
+}
+
+/** The files the user has stored, newest first, one page at a time, with their total. */
+export async function listUserMedia(
+  userId: number,
+  { limit = 20, offset = 0 }: { limit?: number; offset?: number } = {}
+): Promise<{ media: ListedMedia[]; total: number; limit: number; offset: number }> {
+  const stored = 'user_id = $1 AND created_at >= NOW() - make_interval(days => $2)';
+  const days = getRetentionDays();
+  const [{ rows }, count] = await Promise.all([
+    pool.query<{ id: string; ext: string; mime: string; size: string; created_at: Date; expires_at: Date }>(
+      `SELECT id, ext, mime, size, created_at, created_at + make_interval(days => $2) AS expires_at
+       FROM media WHERE ${stored}
+       ORDER BY created_at DESC, id
+       LIMIT $3 OFFSET $4`,
+      [userId, days, limit, offset]
+    ),
+    pool.query<{ total: string }>(`SELECT COUNT(*) AS total FROM media WHERE ${stored}`, [userId, days]),
+  ]);
+  return {
+    media: rows.map((row) => ({
+      url: buildMediaPublicUrl(row),
+      type: row.mime,
+      size: Number(row.size),
+      uploaded_at: row.created_at,
+      expires_at: row.expires_at,
+    })),
+    total: Number(count.rows[0].total),
+    limit,
+    offset,
+  };
+}
+
 /**
  * Deletes some of the user's files with their rows. Best effort: a failure is
  * logged, and a file that stays behind goes with the bucket's expiry.

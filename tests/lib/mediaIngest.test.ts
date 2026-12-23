@@ -189,6 +189,19 @@ describe('ingestRemoteDraftMedia', () => {
     expect(requested).toEqual([]);
   });
 
+  it('refuses one of our own JPEGs over 2 MB as a thumbnail', async () => {
+    const ID = 'AbCdEfGhIjKlMnOpQrStUv';
+    mockQuery.mockImplementation(async (sql: string) =>
+      sql.includes('WHERE id = $1')
+        ? { rows: [{ id: ID, ext: 'jpg', mime: 'image/jpeg', size: String(3 * 1024 * 1024), user_id: 7 }] }
+        : { rows: [], rowCount: 1 }
+    );
+
+    await expect(
+      ingestRemoteDraftMedia(7, [{ url: 'https://cdn.example/clip.mp4', thumbnail_url: `https://mb.example/media/${ID}.jpg` }])
+    ).rejects.toThrow(`Could not ingest thumbnail URL "https://mb.example/media/${ID}.jpg": thumbnails must be at most 2 MB`);
+  });
+
   it('stores all media of a draft or none: a failed URL deletes the files stored for the others', async () => {
     const OWN_ID = 'AbCdEfGhIjKlMnOpQrStUv';
     storeObject(`${OWN_ID}.jpg`, JPEG);
