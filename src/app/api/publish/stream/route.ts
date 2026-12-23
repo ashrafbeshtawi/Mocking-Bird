@@ -2,10 +2,11 @@ import { NextRequest } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateUserId, validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, savePublishReport, determinePublishStatus, extractPublishDestinations } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ProgressCallback, type AccountProgressCallback, type AccountProgress } from '@/lib/publish/orchestrator';
+import type { MediaFile } from '@/types/interfaces';
 
 const logger = createLogger('PublishStreamAPI');
 
@@ -29,10 +30,32 @@ export async function POST(req: NextRequest) {
   const stream = new TransformStream();
   const writer = stream.writable.getWriter();
 
-  // Helper to send SSE events
+  // Once the browser drops the stream (tab closed, network blip, proxy timeout)
+  // writes reject. Publishing must still run to the end and save its history
+  // row, so a lost client only stops further events.
+  let clientGone = false;
+  let closed = false;
+
+  // Helper to send SSE events; never throws
   const sendEvent = async (event: string, data: unknown) => {
+    if (clientGone || closed) return;
     const message = `event: ${event}\ndata: ${JSON.stringify(data)}\n\n`;
-    await writer.write(encoder.encode(message));
+    try {
+      await writer.write(encoder.encode(message));
+    } catch {
+      clientGone = true;
+      logger.warn(`Client disconnected from publish stream [${requestId}], publishing continues`);
+    }
+  };
+
+  const closeStream = async () => {
+    if (closed) return;
+    closed = true;
+    try {
+      await writer.close();
+    } catch {
+      // Stream already cancelled by the client
+    }
   };
 
   // Step tracking for progress bar
@@ -60,18 +83,16 @@ export async function POST(req: NextRequest) {
 
       if (!parseResult.success || !parseResult.data) {
         await sendEvent('error', { message: parseResult.error || 'Failed to parse request' });
-        await writer.close();
         return;
       }
 
-      const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, cloudinaryMedia, contentSelection } = parseResult.data;
+      const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, media, contentSelection } = parseResult.data;
       reportLogger.add(`Request payload parsed`);
 
       // Validate text content
-      const textValidation = validateTextContent(text, cloudinaryMedia.length > 0, hasAnyDestination(parseResult.data));
+      const textValidation = validateTextContent(text, media.length > 0, hasAnyDestination(parseResult.data));
       if (!textValidation.success) {
         await sendEvent('error', { message: textValidation.error });
-        await writer.close();
         return;
       }
 
@@ -79,7 +100,6 @@ export async function POST(req: NextRequest) {
       const accountValidation = validateAccountArrays(facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, tiktokAccounts);
       if (!accountValidation.success) {
         await sendEvent('error', { message: accountValidation.error });
-        await writer.close();
         return;
       }
 
@@ -90,15 +110,13 @@ export async function POST(req: NextRequest) {
         totalSteps: STEPS.PREPARING_MEDIA.total
       });
 
-      // Process Cloudinary media (download for Facebook/Twitter)
+      // Read the media files from the bucket for Facebook and X
       const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
-      const mediaResult = needsDownload
-        ? await processCloudinaryMedia(cloudinaryMedia, reportLogger)
-        : { files: [], errors: [], totalFiles: cloudinaryMedia.length, allFailed: false };
-
-      if (needsDownload && mediaResult.allFailed && cloudinaryMedia.length > 0) {
-        await sendEvent('error', { message: 'Failed to process media files' });
-        await writer.close();
+      let mediaFiles: MediaFile[] = [];
+      try {
+        if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+      } catch (error) {
+        await sendEvent('error', { message: (error as Error).message });
         return;
       }
 
@@ -136,7 +154,6 @@ export async function POST(req: NextRequest) {
           message: 'Some selected accounts could not be found',
           details: missingAccounts
         });
-        await writer.close();
         return;
       }
 
@@ -161,8 +178,8 @@ export async function POST(req: NextRequest) {
       const publishResult = await executePublishWithProgress({
         pool,
         text: text.trim(),
-        mediaFiles: mediaResult.files,
-        cloudinaryMedia,
+        mediaFiles,
+        media,
         facebookTokens,
         twitterTokens,
         instagramFeedTokens,
@@ -180,7 +197,7 @@ export async function POST(req: NextRequest) {
       });
 
       const { successful, failed } = publishResult;
-      const contentToStore = text + (cloudinaryMedia.length > 0 ? ` [${cloudinaryMedia.length} media files attached]` : '');
+      const contentToStore = text + (media.length > 0 ? ` [${media.length} media files attached]` : '');
 
       await sendEvent('status', {
         step: 'finalizing',
@@ -194,7 +211,7 @@ export async function POST(req: NextRequest) {
       const destinations = extractPublishDestinations(successful, failed);
       await savePublishReport(pool, userId, contentToStore, reportLogger.getReport(), publishStatus, destinations, {
         text: text.trim(),
-        media: cloudinaryMedia,
+        media,
         youtubeTitle,
         tiktokSettings: tiktokAccounts.length > 0 ? tiktokSettings : null,
       });
@@ -218,7 +235,7 @@ export async function POST(req: NextRequest) {
       logger.error('Streaming publish error', err);
       await sendEvent('error', { message: errorMessage });
     } finally {
-      await writer.close();
+      await closeStream();
     }
   })();
 

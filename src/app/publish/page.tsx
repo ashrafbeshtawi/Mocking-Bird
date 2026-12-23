@@ -503,7 +503,9 @@ function PublishPageInner() {
   };
   const platforms = Object.keys(selectedPerPlatform) as Platform[];
   const showYouTubeTitle = selectedYouTubeChannels.length > 0 && fitContent('youtube', kinds).status !== 'unsupported';
-  const showTikTokSettings = selectedTikTokAccounts.length > 0 && resolveContent('tiktok', kinds, contentSelection.tiktok) !== null;
+  const tiktokContent = resolveContent('tiktok', kinds, contentSelection.tiktok);
+  const showTikTokSettings = selectedTikTokAccounts.length > 0 && tiktokContent !== null;
+  const isTikTokPhotoPost = tiktokContent?.includes('image') ?? false;
   // Selected destinations whose platform can take the post (or has a choice made)
   const selectedCount = platforms.reduce(
     (count, platform) =>
@@ -798,6 +800,7 @@ function PublishPageInner() {
                     <TikTokSettingsField
                       accountIds={selectedTikTokAccounts}
                       videoUrl={uploadedMedia.find((m) => m.resourceType === 'video')?.previewUrl}
+                      isPhotoPost={isTikTokPhotoPost}
                       value={tiktokSettings}
                       onChange={setTiktokSettings}
                       onReadyChange={setIsTiktokReady}

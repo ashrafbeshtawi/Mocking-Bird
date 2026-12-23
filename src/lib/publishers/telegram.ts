@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
 
 const logger = createLogger('TelegramPublisher');
 
@@ -59,7 +59,7 @@ export interface TelegramChannelToken {
 
 export interface TelegramPublishOptions {
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface TelegramPublishResult {
@@ -167,11 +167,11 @@ export class TelegramPublisher {
     successful: TelegramPublishResult[];
     failed: TelegramPublishError[];
   }> {
-    const { text, cloudinaryMedia = [] } = options;
+    const { text, media = [] } = options;
 
     logger.info('Starting Telegram publishing', {
       textLength: text?.length || 0,
-      mediaCount: cloudinaryMedia.length,
+      mediaCount: media.length,
       channelCount: tokens.length,
     });
 
@@ -180,7 +180,7 @@ export class TelegramPublisher {
 
     for (const token of tokens) {
       try {
-        const { result, warning } = await this.sendMessage(token.channel_id, text, cloudinaryMedia);
+        const { result, warning } = await this.sendMessage(token.channel_id, text, media);
         successful.push({
           platform: 'telegram',
           channel_id: token.channel_id,
@@ -377,7 +377,7 @@ export class TelegramPublisher {
   private async sendMessage(
     channelId: string,
     text: string,
-    cloudinaryMedia: CloudinaryMediaInfo[]
+    media: MediaInfo[]
   ): Promise<{ result: TelegramMessage; warning?: string }> {
     const sendPart = (part: string) =>
       this.callApi<TelegramMessage>(
@@ -386,7 +386,7 @@ export class TelegramPublisher {
         'Failed to send message'
       );
 
-    if (cloudinaryMedia.length === 0) {
+    if (media.length === 0) {
       const [first, ...more] = splitText(text);
       const result = await sendPart(first ?? text);
       for (const [i, part] of more.entries()) {
@@ -410,31 +410,31 @@ export class TelegramPublisher {
     const warnings: string[] = [];
     let result: TelegramMessage;
 
-    if (cloudinaryMedia.length === 1) {
-      const media = cloudinaryMedia[0];
-      const isVideo = media.resourceType === 'video';
+    if (media.length === 1) {
+      const item = media[0];
+      const isVideo = item.resourceType === 'video';
 
       result = await this.callApi<TelegramMessage>(
         isVideo ? 'sendVideo' : 'sendPhoto',
         {
           chat_id: channelId,
-          [isVideo ? 'video' : 'photo']: media.publicUrl,
-          cover: isVideo ? media.thumbnail?.publicUrl : undefined,
+          [isVideo ? 'video' : 'photo']: item.publicUrl,
+          cover: isVideo ? item.thumbnail?.publicUrl : undefined,
           caption,
           parse_mode: caption ? 'HTML' : undefined,
         },
         'Failed to send media'
       );
     } else {
-      const sent = cloudinaryMedia.slice(0, TELEGRAM_MEDIA_GROUP_LIMIT);
-      const dropped = cloudinaryMedia.length - sent.length;
+      const sent = media.slice(0, TELEGRAM_MEDIA_GROUP_LIMIT);
+      const dropped = media.length - sent.length;
       if (dropped > 0) {
         warnings.push(
-          `Telegram allows at most ${TELEGRAM_MEDIA_GROUP_LIMIT} media per post, so ${dropped} of ${cloudinaryMedia.length} were not posted.`
+          `Telegram allows at most ${TELEGRAM_MEDIA_GROUP_LIMIT} media per post, so ${dropped} of ${media.length} were not posted.`
         );
       }
 
-      const media = sent.map((m, i) => ({
+      const group = sent.map((m, i) => ({
         type: m.resourceType === 'video' ? 'video' : 'photo',
         media: m.publicUrl,
         caption: i === 0 ? caption : undefined,
@@ -443,7 +443,7 @@ export class TelegramPublisher {
 
       const results = await this.callApi<TelegramMessage[]>(
         'sendMediaGroup',
-        { chat_id: channelId, media },
+        { chat_id: channelId, media: group },
         'Failed to send media group'
       );
       result = results[0];

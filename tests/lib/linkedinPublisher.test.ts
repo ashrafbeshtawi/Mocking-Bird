@@ -1,6 +1,9 @@
 import type { Pool } from 'pg';
 import { LinkedInPublisher, escapeCommentary, type LinkedInAccountToken } from '@/lib/publishers/linkedin';
-import type { CloudinaryMediaInfo } from '@/lib/publish/types';
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
+
+import type { MediaInfo } from '@/lib/publish/types';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const account: LinkedInAccountToken = {
   linkedin_user_id: 'abc123',
@@ -9,9 +12,9 @@ const account: LinkedInAccountToken = {
   expires_at: new Date(Date.now() + 86_400_000),
 };
 
-const image = (n: number): CloudinaryMediaInfo => ({
+const buildImage = (n: number): MediaInfo => ({
   publicId: `img${n}`,
-  publicUrl: `https://res.cloudinary.com/img${n}.jpg`,
+  publicUrl: buildMediaUrl(`img${n}`),
   resourceType: 'image',
   format: 'jpg',
   originalFilename: `img${n}.jpg`,
@@ -30,7 +33,10 @@ describe('LinkedInPublisher', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearBucket();
+  });
 
   const postBody = () => {
     const call = fetchMock.mock.calls.find(([url]) => url === 'https://api.linkedin.com/rest/posts');
@@ -53,17 +59,18 @@ describe('LinkedInPublisher', () => {
   });
 
   it('uploads each image and attaches them as a multi-image post', async () => {
+    storeMedia(buildImage(1).publicUrl, 'bytes');
+    storeMedia(buildImage(2).publicUrl, 'bytes');
     fetchMock.mockImplementation(async (url: string) => {
       if (url.includes('initializeUpload')) {
         const n = fetchMock.mock.calls.filter(([u]) => String(u).includes('initializeUpload')).length;
         return json({ value: { uploadUrl: `https://upload/${n}`, image: `urn:li:image:${n}` } });
       }
-      if (url.startsWith('https://res.cloudinary.com')) return new Response('bytes');
       if (url.startsWith('https://upload/')) return new Response(null, { status: 201 });
       return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:2' } });
     });
 
-    const { successful } = await publisher.publishToAccounts({ text: '', cloudinaryMedia: [image(1), image(2)] }, [account]);
+    const { successful } = await publisher.publishToAccounts({ text: '', media: [buildImage(1), buildImage(2)] }, [account]);
 
     expect(successful).toHaveLength(1);
     expect(postBody().content.multiImage.images.map((i: { id: string }) => i.id).sort()).toEqual([
@@ -84,8 +91,8 @@ describe('LinkedInPublisher', () => {
   it('uploads a video in the assigned parts, finalizes it, and posts it once available', async () => {
     const statuses = ['PROCESSING', 'AVAILABLE'];
     jest.spyOn(global, 'setTimeout').mockImplementation(((fn: () => void) => { fn(); return 0; }) as never);
+    storeMedia(buildImage(1).publicUrl, '0123456789');
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.startsWith('https://res.cloudinary.com')) return new Response('0123456789');
       if (url.includes('videos?action=initializeUpload')) {
         return json({
           value: {
@@ -105,9 +112,9 @@ describe('LinkedInPublisher', () => {
       if (url.includes('/videos/') && !init?.method) return json({ status: statuses.shift() });
       return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:3' } });
     });
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
-    const { successful, failed } = await publisher.publishToAccounts({ text: 'clip', cloudinaryMedia: [video] }, [account]);
+    const { successful, failed } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
     expect(failed).toEqual([]);
     expect(successful[0].post_id).toBe('urn:li:share:3');
@@ -123,15 +130,16 @@ describe('LinkedInPublisher', () => {
   });
 
   describe('with a custom thumbnail', () => {
-    const video: CloudinaryMediaInfo = {
-      ...image(1),
+    const video: MediaInfo = {
+      ...buildImage(1),
       resourceType: 'video',
-      thumbnail: { publicId: 'thumb1', publicUrl: 'https://res.cloudinary.com/thumb1.jpg' },
+      thumbnail: { publicId: 'thumb1', publicUrl: buildMediaUrl('thumb1') },
     };
 
-    const mockVideoFlow = (thumbnailStatus: number) =>
+    const mockVideoFlow = (thumbnailStatus: number) => {
+      storeMedia(video.publicUrl, '0123');
+      storeMedia(buildMediaUrl('thumb1'), 'jpeg');
       fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-        if (url.startsWith('https://res.cloudinary.com')) return new Response(url.endsWith('thumb1.jpg') ? 'jpeg' : '0123');
         if (url.includes('videos?action=initializeUpload')) {
           return json({
             value: {
@@ -148,11 +156,12 @@ describe('LinkedInPublisher', () => {
         if (url.includes('/videos/') && !init?.method) return json({ status: 'AVAILABLE' });
         return new Response(null, { status: 201, headers: { 'x-restli-id': 'urn:li:share:4' } });
       });
+    };
 
     it('asks for a thumbnail slot and uploads the thumbnail before finalizing', async () => {
       mockVideoFlow(201);
 
-      const { successful } = await publisher.publishToAccounts({ text: 'clip', cloudinaryMedia: [video] }, [account]);
+      const { successful } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
       expect(successful).toEqual([{ platform: 'linkedin', account_id: 'abc123', name: 'Ada Lovelace', post_id: 'urn:li:share:4' }]);
       const urls = fetchMock.mock.calls.map(([u]) => String(u));
@@ -168,7 +177,7 @@ describe('LinkedInPublisher', () => {
       jest.spyOn(console, 'warn').mockImplementation(() => {});
       mockVideoFlow(500);
 
-      const { successful, failed } = await publisher.publishToAccounts({ text: 'clip', cloudinaryMedia: [video] }, [account]);
+      const { successful, failed } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
       expect(failed).toEqual([]);
       expect(successful[0].post_id).toBe('urn:li:share:4');
@@ -180,7 +189,7 @@ describe('LinkedInPublisher', () => {
       jest.spyOn(console, 'warn').mockImplementation(() => {});
       mockVideoFlow(400);
 
-      const { successful } = await publisher.publishToAccounts({ text: 'clip', cloudinaryMedia: [video] }, [account]);
+      const { successful } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
       expect(successful[0].warning).toMatch(/HTTP 400/);
       expect(fetchMock.mock.calls.filter(([u]) => u === 'https://upload/thumb')).toHaveLength(1);
@@ -188,25 +197,25 @@ describe('LinkedInPublisher', () => {
   });
 
   it('fails when LinkedIn cannot process the video', async () => {
+    storeMedia(buildImage(1).publicUrl, '0123');
     fetchMock.mockImplementation(async (url: string, init?: RequestInit) => {
-      if (url.startsWith('https://res.cloudinary.com')) return new Response('0123');
       if (url.includes('initializeUpload')) {
         return json({ value: { video: 'urn:li:video:9', uploadToken: '', uploadInstructions: [{ uploadUrl: 'https://upload/a', firstByte: 0, lastByte: 3 }] } });
       }
       if (url.includes('/videos/') && !init?.method) return json({ status: 'PROCESSING_FAILED' });
       return new Response(null, { status: 200 });
     });
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
-    const { failed } = await publisher.publishToAccounts({ text: 'clip', cloudinaryMedia: [video] }, [account]);
+    const { failed } = await publisher.publishToAccounts({ text: 'clip', media: [video] }, [account]);
 
     expect(failed[0].error.message).toBe('LinkedIn could not process the video.');
   });
 
   it('fails a video combined with other media', async () => {
-    const video = { ...image(1), resourceType: 'video' as const };
+    const video = { ...buildImage(1), resourceType: 'video' as const };
 
-    const { failed } = await publisher.publishToAccounts({ text: 'hi', cloudinaryMedia: [video, image(2)] }, [account]);
+    const { failed } = await publisher.publishToAccounts({ text: 'hi', media: [video, buildImage(2)] }, [account]);
 
     expect(failed[0].error.message).toBe('LinkedIn posts can contain one video, without other media.');
     expect(fetchMock).not.toHaveBeenCalled();

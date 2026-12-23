@@ -1,12 +1,12 @@
 import type { Pool } from 'pg';
 import { TelegramPublisher, escapeHtml, splitText, type TelegramChannelToken } from '@/lib/publishers/telegram';
-import type { CloudinaryMediaInfo } from '@/lib/publish/types';
+import type { MediaInfo } from '@/lib/publish/types';
 
 const channel: TelegramChannelToken = { channel_id: '-100123', channel_title: 'News' };
 
-const image = (n: number): CloudinaryMediaInfo => ({
+const image = (n: number): MediaInfo => ({
   publicId: `img${n}`,
-  publicUrl: `https://res.cloudinary.com/img${n}.jpg`,
+  publicUrl: `https://mb.example/media/img${n}.jpg`,
   resourceType: 'image',
   format: 'jpg',
   originalFilename: `img${n}.jpg`,
@@ -80,7 +80,7 @@ describe('TelegramPublisher', () => {
   it('escapes the caption of a single photo', async () => {
     fetchMock.mockResolvedValueOnce(ok(message(2)));
 
-    await publisher.publishToChannels({ text: 'a<b & c', cloudinaryMedia: [image(1)] }, [channel]);
+    await publisher.publishToChannels({ text: 'a<b & c', media: [image(1)] }, [channel]);
 
     expect(calls()).toEqual([
       {
@@ -94,7 +94,7 @@ describe('TelegramPublisher', () => {
     fetchMock.mockResolvedValueOnce(ok([message(3), message(4)]));
 
     const { successful } = await publisher.publishToChannels(
-      { text: 'I <3 this', cloudinaryMedia: [image(1), image(2)] },
+      { text: 'I <3 this', media: [image(1), image(2)] },
       [channel]
     );
 
@@ -111,7 +111,7 @@ describe('TelegramPublisher', () => {
     fetchMock.mockResolvedValueOnce(ok(message(5))).mockResolvedValueOnce(ok(message(6)));
 
     const { successful, failed } = await publisher.publishToChannels(
-      { text: longText, cloudinaryMedia: [image(1)] },
+      { text: longText, media: [image(1)] },
       [channel]
     );
 
@@ -130,7 +130,7 @@ describe('TelegramPublisher', () => {
   it('keeps a caption of exactly 1024 characters on the media', async () => {
     fetchMock.mockResolvedValueOnce(ok(message(7)));
 
-    await publisher.publishToChannels({ text: 'y'.repeat(1024), cloudinaryMedia: [image(1)] }, [channel]);
+    await publisher.publishToChannels({ text: 'y'.repeat(1024), media: [image(1)] }, [channel]);
 
     expect(calls()).toHaveLength(1);
     expect(calls()[0].body.caption).toHaveLength(1024);
@@ -144,7 +144,7 @@ describe('TelegramPublisher', () => {
       );
 
     const { successful, failed } = await publisher.publishToChannels(
-      { text: 'z'.repeat(2000), cloudinaryMedia: [image(1), image(2)] },
+      { text: 'z'.repeat(2000), media: [image(1), image(2)] },
       [channel]
     );
 
@@ -158,7 +158,7 @@ describe('TelegramPublisher', () => {
     const media = Array.from({ length: 12 }, (_, i) => image(i));
     fetchMock.mockResolvedValueOnce(ok([message(10)]));
 
-    const { successful } = await publisher.publishToChannels({ text: 'hi', cloudinaryMedia: media }, [channel]);
+    const { successful } = await publisher.publishToChannels({ text: 'hi', media }, [channel]);
 
     expect(calls()[0].body.media).toHaveLength(10);
     expect(successful[0].warning).toBe('Telegram allows at most 10 media per post, so 2 of 12 were not posted.');
@@ -183,7 +183,7 @@ describe('TelegramPublisher', () => {
       .mockResolvedValueOnce(ok(message(15)));
 
     const { successful, failed } = await publisher.publishToChannels(
-      { text: longText, cloudinaryMedia: [image(1)] },
+      { text: longText, media: [image(1)] },
       [channel]
     );
 
