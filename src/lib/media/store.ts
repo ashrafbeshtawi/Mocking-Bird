@@ -28,11 +28,12 @@ export interface StoredMedia {
   publicUrl: string;
 }
 
-/** Bytes the user has stored right now. */
-export async function sumUserMediaBytes(userId: number): Promise<number> {
+/** Bytes the user has stored right now: the files the bucket has not expired. */
+async function sumUserMediaBytes(userId: number): Promise<number> {
   const { rows } = await pool.query<{ total: string }>(
-    'SELECT COALESCE(SUM(size), 0) AS total FROM media WHERE user_id = $1',
-    [userId]
+    `SELECT COALESCE(SUM(size), 0) AS total FROM media
+     WHERE user_id = $1 AND created_at >= NOW() - make_interval(days => $2)`,
+    [userId, getRetentionDays()]
   );
   return Number(rows[0]?.total ?? 0);
 }
@@ -73,7 +74,7 @@ function release(userId: number, bytes: number) {
   else inFlightBytes.delete(userId);
 }
 
-/** Bytes reserved right now by the user's unfinished uploads (for tests and logs). */
+/** Bytes reserved right now by the user's unfinished uploads. */
 export function countUserInFlightBytes(userId: number): number {
   return inFlightBytes.get(userId) ?? 0;
 }
@@ -94,16 +95,19 @@ async function reserve(userId: number, quota: number, maxBytes: number, declared
   });
 }
 
-// Records the file only while the user's stored total, this file included,
-// stays within the quota. The reservation above is what keeps parallel uploads
-// apart; this is a last guard against the stored total having grown some other
-// way meanwhile.
+// Records the file only while the user's stored total (the files the bucket has
+// not expired), this file included, stays within the quota. The reservation
+// above is what keeps parallel uploads apart; this is a last guard against the
+// stored total having grown some other way meanwhile.
 // The casts are necessary: $2 and $5 occur in the select list and in the WHERE
 // clause, and without a type Postgres deduces a different one at each place.
 const INSERT_WITHIN_QUOTA_SQL = `
   INSERT INTO media (id, user_id, ext, mime, size)
   SELECT $1::text, $2::integer, $3::text, $4::text, $5::bigint
-  WHERE (SELECT COALESCE(SUM(size), 0) FROM media WHERE user_id = $2::integer) + $5::bigint <= $6::bigint`;
+  WHERE (
+    SELECT COALESCE(SUM(size), 0) FROM media
+    WHERE user_id = $2::integer AND created_at >= NOW() - make_interval(days => $7::integer)
+  ) + $5::bigint <= $6::bigint`;
 
 /**
  * Stores an upload: writes the stream to the bucket under a new random id, then
@@ -149,7 +153,15 @@ export async function saveMedia(
     });
     let recorded: boolean;
     try {
-      const result = await pool.query(INSERT_WITHIN_QUOTA_SQL, [ref.id, userId, ref.ext, type.mime, size, quota]);
+      const result = await pool.query(INSERT_WITHIN_QUOTA_SQL, [
+        ref.id,
+        userId,
+        ref.ext,
+        type.mime,
+        size,
+        quota,
+        getRetentionDays(),
+      ]);
       recorded = result.rowCount === 1;
     } catch (error) {
       await deleteMediaFiles([ref]).catch(() => {});

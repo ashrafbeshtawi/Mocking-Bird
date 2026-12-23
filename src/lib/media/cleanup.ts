@@ -4,8 +4,9 @@ import { readEnvNumber } from '@/lib/env';
 
 /**
  * Periodic cleanup of the `media` table. The bucket deletes files itself (its
- * lifecycle rule); this deletes the rows older than MEDIA_RETENTION_DAYS, so
- * those files leave the per-user quota. It touches only the database.
+ * lifecycle rule); this deletes the rows older than MEDIA_RETENTION_DAYS, whose
+ * files are gone. Lookups and the quota already skip those rows; the cleanup keeps
+ * the table small. It touches only the database.
  *
  * Runs in the app process: started from src/instrumentation.ts every 6 hours.
  */

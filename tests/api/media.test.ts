@@ -76,6 +76,7 @@ describe('POST /api/media/upload', () => {
       'image/jpeg',
       JPEG.length,
       2048 * 1024 * 1024,
+      7,
     ]);
   });
 
@@ -89,7 +90,7 @@ describe('POST /api/media/upload', () => {
     it('checks the stored total of the uploading user', async () => {
       await upload(JPEG, { 'content-type': 'image/jpeg' });
 
-      expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('SUM(size)'), [42]);
+      expect(mockQuery).toHaveBeenCalledWith(expect.stringContaining('SUM(size)'), [42, 7]);
     });
 
     it('answers 413 without storing anything when the user is at the limit', async () => {

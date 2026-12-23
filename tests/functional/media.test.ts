@@ -26,6 +26,13 @@ const upload = (body: Uint8Array, contentType: string, query = '') =>
     body,
   });
 
+const insertRecord = (id: string, ageDays: number, size = 1) =>
+  db.query(
+    `INSERT INTO media (id, user_id, ext, mime, size, created_at)
+     VALUES ($1, $2, 'png', 'image/png', $3, NOW() - make_interval(days => $4))`,
+    [id, userId, size, ageDays]
+  );
+
 describe('media store', () => {
   it('refuses uploads without a session', async () => {
     const response = await fetchPage('/api/media/upload', { method: 'POST', headers: { 'content-type': 'image/png' }, body: png });
@@ -80,12 +87,6 @@ describe('media store', () => {
   });
 
   it('the cleanup deletes the records older than MEDIA_RETENTION_DAYS (default 7) and keeps newer ones', async () => {
-    const insertRecord = (id: string, ageDays: number) =>
-      db.query(
-        `INSERT INTO media (id, user_id, ext, mime, size, created_at)
-         VALUES ($1, $2, 'png', 'image/png', 1, NOW() - make_interval(days => $3))`,
-        [id, userId, ageDays]
-      );
     await insertRecord('ExpiredExpiredExpired0', 8);
     await insertRecord('RecentRecentRecentRec0', 6);
 
@@ -95,6 +96,20 @@ describe('media store', () => {
       ['ExpiredExpiredExpired0', 'RecentRecentRecentRec0'],
     ]);
     expect(rows).toEqual([{ id: 'RecentRecentRecentRec0' }]);
+  });
+
+  it('counts only records younger than MEDIA_RETENTION_DAYS toward the quota (MEDIA_MAX_USER_MB, default 2048)', async () => {
+    const fullQuota = 2048 * 1024 * 1024;
+    const ids = ['OldFullOldFullOldFull0', 'NewFullNewFullNewFull0'];
+    try {
+      await insertRecord(ids[0], 8, fullQuota);
+      expect((await upload(png, 'image/png')).status).toBe(201);
+
+      await insertRecord(ids[1], 1, fullQuota);
+      expect((await upload(png, 'image/png')).status).toBe(413);
+    } finally {
+      await db.query('DELETE FROM media WHERE id = ANY($1::text[])', [ids]);
+    }
   });
 
   it('deletes the files with the account', async () => {
