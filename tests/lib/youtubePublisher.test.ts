@@ -1,6 +1,9 @@
 import type { Pool } from 'pg';
 import { YouTubePublisher, revokeYouTubeTokens, videoMetadata, type YouTubeChannelToken } from '@/lib/publishers/youtube';
-import type { CloudinaryMediaInfo } from '@/lib/publish/types';
+jest.mock('@/lib/media/bucket', () => jest.requireActual('../helpers/memoryBucket').createMemoryBucket());
+
+import type { MediaInfo } from '@/lib/publish/types';
+import { clearBucket, buildMediaUrl, storeMedia } from '../helpers/memoryBucket';
 
 const channel = (expiresInMs: number): YouTubeChannelToken => ({
   channel_id: 'UC123',
@@ -10,9 +13,9 @@ const channel = (expiresInMs: number): YouTubeChannelToken => ({
   expires_at: new Date(Date.now() + expiresInMs),
 });
 
-const video: CloudinaryMediaInfo = {
+const video: MediaInfo = {
   publicId: 'vid1',
-  publicUrl: 'https://res.cloudinary.com/vid1.mp4',
+  publicUrl: buildMediaUrl('vid1', 'mp4'),
   resourceType: 'video',
   format: 'mp4',
   originalFilename: 'launch-day.mp4',
@@ -46,9 +49,9 @@ describe('YouTubePublisher', () => {
   beforeEach(() => {
     query = jest.fn().mockResolvedValue({ rows: [] });
     publisher = new YouTubePublisher({ query } as unknown as Pool, [0, 0, 0]);
+    storeMedia(video.publicUrl, new Uint8Array([1, 2, 3]));
     fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (url) => {
       const u = String(url);
-      if (u === video.publicUrl) return new Response(new Uint8Array([1, 2, 3]), { headers: { 'content-type': 'video/mp4' } });
       if (u.startsWith('https://www.googleapis.com/upload/')) {
         return new Response(null, { status: 200, headers: { location: 'https://upload.youtube/session' } });
       }
@@ -60,13 +63,16 @@ describe('YouTubePublisher', () => {
     jest.spyOn(console, 'error').mockImplementation(() => {});
   });
 
-  afterEach(() => jest.restoreAllMocks());
+  afterEach(() => {
+    jest.restoreAllMocks();
+    clearBucket();
+  });
 
   const callTo = (prefix: string) => fetchMock.mock.calls.find(([url]) => String(url).startsWith(prefix));
 
   it('uploads the video as private with the post text as its metadata', async () => {
     const { successful, failed } = await publisher.publishToAccounts(
-      { title: 'Launch day', text: 'We shipped it.', cloudinaryMedia: [video] },
+      { title: 'Launch day', text: 'We shipped it.', media: [video] },
       [channel(3_600_000)]
     );
 
@@ -82,7 +88,7 @@ describe('YouTubePublisher', () => {
   });
 
   it('refreshes and stores an access token that is about to expire', async () => {
-    await publisher.publishToAccounts({ title: '', text: '', cloudinaryMedia: [video] }, [channel(60_000)]);
+    await publisher.publishToAccounts({ title: '', text: '', media: [video] }, [channel(60_000)]);
 
     expect(callTo('https://oauth2.googleapis.com/token')).toBeDefined();
     expect(query).toHaveBeenCalledWith(expect.stringContaining('UPDATE connected_youtube_channels'), ['fresh', 3599, 'UC123', 'refresh']);
@@ -92,33 +98,28 @@ describe('YouTubePublisher', () => {
   it('asks to reconnect when the refresh token is rejected', async () => {
     fetchMock.mockImplementation(async () => new Response('{"error":"invalid_grant"}', { status: 400 }));
 
-    const { failed } = await publisher.publishToAccounts({ title: '', text: '', cloudinaryMedia: [video] }, [channel(0)]);
+    const { failed } = await publisher.publishToAccounts({ title: '', text: '', media: [video] }, [channel(0)]);
 
     expect(failed[0].error.message).toMatch(/Reconnect the channel/);
   });
 
   it('fails a post that is not exactly one video', async () => {
-    const { failed } = await publisher.publishToAccounts({ title: '', text: 'hi', cloudinaryMedia: [video, video] }, [channel(3_600_000)]);
+    const { failed } = await publisher.publishToAccounts({ title: '', text: 'hi', media: [video, video] }, [channel(3_600_000)]);
 
     expect(failed[0].error.message).toBe('YouTube uploads take exactly one video.');
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
   describe('with a custom thumbnail', () => {
-    const thumbnailUrl = 'https://res.cloudinary.com/thumb1.jpg';
+    const thumbnailUrl = buildMediaUrl('thumb1');
     const withThumbnail = { ...video, thumbnail: { publicId: 'thumb1', publicUrl: thumbnailUrl } };
     const thumbnailCall = () => callTo('https://www.googleapis.com/upload/youtube/v3/thumbnails/set');
 
-    beforeEach(() => {
-      const uploadMock = fetchMock.getMockImplementation()!;
-      fetchMock.mockImplementation(async (url, init) =>
-        String(url) === thumbnailUrl ? new Response(new Uint8Array([9, 9])) : uploadMock(url, init)
-      );
-    });
+    beforeEach(() => storeMedia(thumbnailUrl, new Uint8Array([9, 9])));
 
     it('sets the thumbnail on the uploaded video', async () => {
       const { successful } = await publisher.publishToAccounts(
-        { title: '', text: '', cloudinaryMedia: [withThumbnail] },
+        { title: '', text: '', media: [withThumbnail] },
         [channel(3_600_000)]
       );
 
@@ -137,7 +138,7 @@ describe('YouTubePublisher', () => {
       );
 
       const { successful, failed } = await publisher.publishToAccounts(
-        { title: '', text: '', cloudinaryMedia: [withThumbnail] },
+        { title: '', text: '', media: [withThumbnail] },
         [channel(3_600_000)]
       );
 
@@ -159,7 +160,7 @@ describe('YouTubePublisher', () => {
       });
 
       const { successful } = await publisher.publishToAccounts(
-        { title: '', text: '', cloudinaryMedia: [withThumbnail] },
+        { title: '', text: '', media: [withThumbnail] },
         [channel(3_600_000)]
       );
 
@@ -179,7 +180,7 @@ describe('YouTubePublisher', () => {
       );
 
       const { successful, failed } = await publisher.publishToAccounts(
-        { title: '', text: '', cloudinaryMedia: [withThumbnail] },
+        { title: '', text: '', media: [withThumbnail] },
         [channel(3_600_000)]
       );
 

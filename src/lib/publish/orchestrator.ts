@@ -8,7 +8,7 @@ import { LinkedInPublisher, LinkedInAccountToken } from '@/lib/publishers/linked
 import { YouTubePublisher, YouTubeChannelToken } from '@/lib/publishers/youtube';
 import { TikTokPublisher, TikTokAccountToken } from '@/lib/publishers/tiktok';
 import { EMPTY_TIKTOK_SETTINGS, type TikTokPostSettings } from '@/lib/tiktok';
-import { ReportLogger, CloudinaryMediaInfo } from './types';
+import { ReportLogger, MediaInfo } from './types';
 import type { ContentSelection, MediaSelection } from './contentRules';
 import type { Platform } from '@/types/accounts';
 import { createLogger } from '@/lib/logger';
@@ -56,7 +56,7 @@ export interface ExecutePublishOptions {
   pool: Pool;
   text: string;
   mediaFiles: MediaFile[];
-  cloudinaryMedia: CloudinaryMediaInfo[];
+  media: MediaInfo[];
   facebookTokens: FacebookPageToken[];
   twitterTokens: TwitterAccountTokenV1[];
   instagramFeedTokens: InstagramAccountToken[];
@@ -85,20 +85,20 @@ export interface ExecutePublishResult {
 /** The part of the post that goes to one platform: the picked media items, then the selected kinds. */
 export function contentFor(
   platform: Platform,
-  { text, mediaFiles, cloudinaryMedia, contentSelection, mediaSelection }: Pick<
+  { text, mediaFiles, media, contentSelection, mediaSelection }: Pick<
     ExecutePublishOptions,
-    'text' | 'mediaFiles' | 'cloudinaryMedia' | 'contentSelection' | 'mediaSelection'
+    'text' | 'mediaFiles' | 'media' | 'contentSelection' | 'mediaSelection'
   >
-): { text: string; mediaFiles: MediaFile[]; cloudinaryMedia: CloudinaryMediaInfo[] } {
+): { text: string; mediaFiles: MediaFile[]; media: MediaInfo[] } {
   const chosen = mediaSelection?.[platform];
   const pickedFiles = chosen ? mediaFiles.filter((f) => f.publicId !== undefined && chosen.includes(f.publicId)) : mediaFiles;
-  const pickedMedia = chosen ? cloudinaryMedia.filter((m) => chosen.includes(m.publicId)) : cloudinaryMedia;
+  const pickedMedia = chosen ? media.filter((m) => chosen.includes(m.publicId)) : media;
   const kinds = contentSelection?.[platform];
-  if (!kinds) return { text, mediaFiles: pickedFiles, cloudinaryMedia: pickedMedia };
+  if (!kinds) return { text, mediaFiles: pickedFiles, media: pickedMedia };
   return {
     text: kinds.includes('text') ? text : '',
     mediaFiles: pickedFiles.filter((f) => kinds.includes(f.mimetype.startsWith('video/') ? 'video' : 'image')),
-    cloudinaryMedia: pickedMedia.filter((m) => kinds.includes(m.resourceType)),
+    media: pickedMedia.filter((m) => kinds.includes(m.resourceType)),
   };
 }
 
@@ -143,7 +143,7 @@ export async function executePublish(
   const linkedin = contentFor('linkedin', options);
   const youtube = contentFor('youtube', options);
   const tiktok = contentFor('tiktok', options);
-  const tiktokOptions = { text: tiktok.text.trim(), settings: options.tiktokSettings ?? EMPTY_TIKTOK_SETTINGS, cloudinaryMedia: tiktok.cloudinaryMedia };
+  const tiktokOptions = { text: tiktok.text.trim(), settings: options.tiktokSettings ?? EMPTY_TIKTOK_SETTINGS, media: tiktok.media };
 
   // Facebook and Twitter use downloaded media files (buffers)
   const facebookOptions = {
@@ -151,10 +151,10 @@ export async function executePublish(
     files: facebook.mediaFiles.length > 0 ? facebook.mediaFiles : undefined
   };
 
-  // Instagram uses Cloudinary URLs directly (no need to download)
+  // Instagram fetches the media from its URLs itself
   const instagramOptions = {
     text: instagram.text.trim() || undefined,
-    cloudinaryMedia: instagram.cloudinaryMedia.length > 0 ? instagram.cloudinaryMedia : undefined
+    media: instagram.media.length > 0 ? instagram.media : undefined
   };
 
   const publishPromises: Promise<{ successful: SuccessfulPublishResult[]; failed: FailedPublishResult[] }>[] = [];
@@ -235,7 +235,7 @@ export async function executePublish(
     publishPromises.push(Promise.resolve({ successful: [], failed: [] }));
   }
 
-  // Instagram feed publishing (uses Cloudinary URLs directly)
+  // Instagram feed publishing (the platform fetches the media URLs itself)
   if (instagramFeedTokens.length > 0) {
     publishPromises.push(
       instagramPublisher.publishToFeed(instagramOptions, instagramFeedTokens).then(res => ({
@@ -275,7 +275,7 @@ export async function executePublish(
     publishPromises.push(Promise.resolve({ successful: [], failed: [] }));
   }
 
-  // Instagram story publishing (uses Cloudinary URLs directly)
+  // Instagram story publishing (the platform fetches the media URLs itself)
   if (instagramStoryTokens.length > 0) {
     publishPromises.push(
       instagramPublisher.publishToStories(instagramOptions, instagramStoryTokens).then(res => ({
@@ -315,11 +315,11 @@ export async function executePublish(
     publishPromises.push(Promise.resolve({ successful: [], failed: [] }));
   }
 
-  // Telegram publishing (uses Cloudinary URLs directly)
+  // Telegram publishing (the platform fetches the media URLs itself)
   if (telegramTokens.length > 0 && telegramPublisher) {
     const telegramOptions = {
       text: telegram.text.trim() || '',
-      cloudinaryMedia: telegram.cloudinaryMedia.length > 0 ? telegram.cloudinaryMedia : undefined
+      media: telegram.media.length > 0 ? telegram.media : undefined
     };
     publishPromises.push(
       telegramPublisher.publishToChannels(telegramOptions, telegramTokens).then(res => ({
@@ -341,27 +341,27 @@ export async function executePublish(
     publishPromises.push(Promise.resolve({ successful: [], failed: [] }));
   }
 
-  // LinkedIn publishing (uploads Cloudinary images itself)
+  // LinkedIn publishing (uploads the media itself)
   publishPromises.push(
     linkedinTokens.length > 0
-      ? new LinkedInPublisher(pool).publishToAccounts({ text: linkedin.text.trim(), cloudinaryMedia: linkedin.cloudinaryMedia }, linkedinTokens).then(res => ({
+      ? new LinkedInPublisher(pool).publishToAccounts({ text: linkedin.text.trim(), media: linkedin.media }, linkedinTokens).then(res => ({
           successful: mapLinkedInSuccess(res.successful),
           failed: mapLinkedInFailed(res.failed)
         }))
       : Promise.resolve({ successful: [], failed: [] })
   );
 
-  // YouTube publishing (uploads the Cloudinary video itself)
+  // YouTube publishing (uploads the video itself)
   publishPromises.push(
     youtubeTokens.length > 0
-      ? new YouTubePublisher(pool).publishToAccounts({ title: options.youtubeTitle ?? '', text: youtube.text.trim(), cloudinaryMedia: youtube.cloudinaryMedia }, youtubeTokens).then(res => ({
+      ? new YouTubePublisher(pool).publishToAccounts({ title: options.youtubeTitle ?? '', text: youtube.text.trim(), media: youtube.media }, youtubeTokens).then(res => ({
           successful: mapYouTubeSuccess(res.successful),
           failed: mapYouTubeFailed(res.failed)
         }))
       : Promise.resolve({ successful: [], failed: [] })
   );
 
-  // TikTok publishing (uploads the Cloudinary video itself)
+  // TikTok publishing (TikTok pulls the media from our URLs)
   publishPromises.push(
     tiktokTokens.length > 0
       ? new TikTokPublisher(pool).publishToAccounts(tiktokOptions, tiktokTokens).then(res => ({
@@ -570,7 +570,7 @@ export async function executePublishWithProgress(
   const linkedin = contentFor('linkedin', options);
   const youtube = contentFor('youtube', options);
   const tiktok = contentFor('tiktok', options);
-  const tiktokOptions = { text: tiktok.text.trim(), settings: options.tiktokSettings ?? EMPTY_TIKTOK_SETTINGS, cloudinaryMedia: tiktok.cloudinaryMedia };
+  const tiktokOptions = { text: tiktok.text.trim(), settings: options.tiktokSettings ?? EMPTY_TIKTOK_SETTINGS, media: tiktok.media };
 
   const facebookOptions = {
     text: facebook.text.trim() || undefined,
@@ -579,12 +579,12 @@ export async function executePublishWithProgress(
 
   const instagramOptions = {
     text: instagram.text.trim() || undefined,
-    cloudinaryMedia: instagram.cloudinaryMedia.length > 0 ? instagram.cloudinaryMedia : undefined
+    media: instagram.media.length > 0 ? instagram.media : undefined
   };
 
   const telegramOptions = {
     text: telegram.text.trim() || '',
-    cloudinaryMedia: telegram.cloudinaryMedia.length > 0 ? telegram.cloudinaryMedia : undefined
+    media: telegram.media.length > 0 ? telegram.media : undefined
   };
 
   // Create all publish promises (parallel execution)
@@ -839,7 +839,7 @@ export async function executePublishWithProgress(
       await updateAccountStatus(token.linkedin_user_id, 'publishing');
 
       try {
-        const result = await linkedinPublisher.publishToAccounts({ text: linkedin.text.trim(), cloudinaryMedia: linkedin.cloudinaryMedia }, [token]);
+        const result = await linkedinPublisher.publishToAccounts({ text: linkedin.text.trim(), media: linkedin.media }, [token]);
         if (result.successful.length > 0) {
           allSuccessful.push(...mapLinkedInSuccess(result.successful));
           await updateAccountStatus(token.linkedin_user_id, 'completed');
@@ -862,7 +862,7 @@ export async function executePublishWithProgress(
       await updateAccountStatus(token.channel_id, 'publishing');
 
       try {
-        const result = await youtubePublisher.publishToAccounts({ title: options.youtubeTitle ?? '', text: youtube.text.trim(), cloudinaryMedia: youtube.cloudinaryMedia }, [token]);
+        const result = await youtubePublisher.publishToAccounts({ title: options.youtubeTitle ?? '', text: youtube.text.trim(), media: youtube.media }, [token]);
         if (result.successful.length > 0) {
           allSuccessful.push(...mapYouTubeSuccess(result.successful));
           await updateAccountStatus(token.channel_id, 'completed');

@@ -191,7 +191,7 @@ export interface MediaFile {
   mimetype: string;
   /** Videos only: URL of the custom thumbnail. */
   thumbnailUrl?: string;
-  /** Cloudinary public ID of the item the file was downloaded from. */
+  /** publicId of the media item the file was read from. */
   publicId?: string;
 }
 

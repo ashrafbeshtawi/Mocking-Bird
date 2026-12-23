@@ -2,11 +2,12 @@ import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
+import { readMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, buildAndSaveResponse, buildErrorResponse } from '@/lib/publish/services/reportService';
 import { executePublish } from '@/lib/publish/orchestrator';
 import { getAuthUserId } from '@/lib/api-auth';
+import type { MediaFile } from '@/types/interfaces';
 
 const logger = createLogger('PublishAPI');
 
@@ -34,11 +35,11 @@ export async function POST(req: Request) {
       return buildErrorResponse(reportLogger.getReport(), 400, parseResult.error || 'Failed to parse request');
     }
 
-    const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, cloudinaryMedia, contentSelection, mediaSelection } = parseResult.data;
-    reportLogger.add(`Request payload parsed. Text length: ${text?.length || 0}, Facebook pages: ${facebookPages?.length || 0}, X accounts: ${xAccounts?.length || 0}, Instagram feed: ${instagramPublishAccounts?.length || 0}, Instagram stories: ${instagramStoryAccounts?.length || 0}, Telegram channels: ${telegramChannels?.length || 0}, LinkedIn accounts: ${linkedinAccounts?.length || 0}, YouTube channels: ${youtubeChannels?.length || 0}, Cloudinary media: ${cloudinaryMedia?.length || 0}`);
+    const { text, facebookPages, xAccounts, instagramPublishAccounts, instagramStoryAccounts, telegramChannels, linkedinAccounts, youtubeChannels, youtubeTitle, tiktokAccounts, tiktokSettings, media, contentSelection, mediaSelection } = parseResult.data;
+    reportLogger.add(`Request payload parsed. Text length: ${text?.length || 0}, Facebook pages: ${facebookPages?.length || 0}, X accounts: ${xAccounts?.length || 0}, Instagram feed: ${instagramPublishAccounts?.length || 0}, Instagram stories: ${instagramStoryAccounts?.length || 0}, Telegram channels: ${telegramChannels?.length || 0}, LinkedIn accounts: ${linkedinAccounts?.length || 0}, YouTube channels: ${youtubeChannels?.length || 0}, Media: ${media?.length || 0}`);
 
     // 3. Validate text content
-    const textValidation = validateTextContent(text, cloudinaryMedia.length > 0, hasAnyDestination(parseResult.data));
+    const textValidation = validateTextContent(text, media.length > 0, hasAnyDestination(parseResult.data));
     if (!textValidation.success) {
       reportLogger.add(`WARN: Invalid text input and no media files. Text: ${text?.substring(0, 100)}`);
       return await buildAndSaveResponse({
@@ -50,8 +51,8 @@ export async function POST(req: Request) {
         failed: [],
         status: 400,
         error: textValidation.error,
-        mediaProcessing: cloudinaryMedia.length > 0 ? {
-          totalFiles: cloudinaryMedia.length,
+        mediaProcessing: media.length > 0 ? {
+          totalFiles: media.length,
           processedFiles: 0,
           errors: []
         } : undefined
@@ -74,16 +75,14 @@ export async function POST(req: Request) {
       });
     }
 
-    // 5. Process Cloudinary media (download for Facebook/Twitter)
-    // We only need to download if we have Facebook or Twitter accounts (Telegram and Instagram use Cloudinary URLs directly)
+    // 5. Read the media files from the bucket for Facebook and X
+    // Only Facebook and X need the files themselves; the other platforms get the media URLs
     const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
-    const mediaResult = needsDownload
-      ? await processCloudinaryMedia(cloudinaryMedia, reportLogger)
-      : { files: [], errors: [], totalFiles: cloudinaryMedia.length, allFailed: false };
-
-    // Check if all media failed (only for Facebook/Twitter)
-    if (needsDownload && mediaResult.allFailed && cloudinaryMedia.length > 0) {
-      reportLogger.add(`ERROR: All media files failed processing`);
+    let mediaFiles: MediaFile[] = [];
+    try {
+      if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+    } catch (error) {
+      const message = (error as Error).message;
       return await buildAndSaveResponse({
         pool,
         userId,
@@ -92,11 +91,11 @@ export async function POST(req: Request) {
         successful: [],
         failed: [],
         status: 400,
-        error: 'All media files failed processing. Please try uploading again.',
+        error: message,
         mediaProcessing: {
-          totalFiles: cloudinaryMedia.length,
+          totalFiles: media.length,
           processedFiles: 0,
-          errors: mediaResult.errors.map(error => ({ message: error }))
+          errors: [{ message }]
         }
       });
     }
@@ -142,8 +141,8 @@ export async function POST(req: Request) {
     const publishResult = await executePublish({
       pool,
       text: text.trim(),
-      mediaFiles: mediaResult.files,
-      cloudinaryMedia, // Pass Cloudinary info for Instagram and Telegram
+      mediaFiles,
+      media,
       facebookTokens,
       twitterTokens,
       instagramFeedTokens,
@@ -160,13 +159,13 @@ export async function POST(req: Request) {
     });
 
     const { successful, failed } = publishResult;
-    const contentToStore = text + (cloudinaryMedia.length > 0 ? ` [${cloudinaryMedia.length} media files attached]` : '');
+    const contentToStore = text + (media.length > 0 ? ` [${media.length} media files attached]` : '');
 
     // 9. Build response based on results
-    const mediaProcessing = cloudinaryMedia.length > 0 ? {
-      totalFiles: cloudinaryMedia.length,
-      processedFiles: needsDownload ? mediaResult.files.length : cloudinaryMedia.length,
-      errors: mediaResult.errors.map(error => ({ message: error }))
+    const mediaProcessing = media.length > 0 ? {
+      totalFiles: media.length,
+      processedFiles: media.length,
+      errors: []
     } : undefined;
 
     if (failed.length === successful.length + failed.length && failed.length > 0) {

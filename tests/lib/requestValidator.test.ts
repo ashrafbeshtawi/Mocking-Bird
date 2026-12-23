@@ -19,11 +19,13 @@ describe('hasAnyDestination', () => {
 });
 
 describe('parsePublishRequest media limits', () => {
-  const video = (id: string) => ({ publicId: id, publicUrl: `https://res.cloudinary.com/${id}`, resourceType: 'video' });
+  const ownUrl = (id: string, ext: string) => `https://mb.example/media/${id.padEnd(22, 'x')}.${ext}`;
+  const video = (id: string) => ({ publicId: id, publicUrl: ownUrl(id, 'mp4'), resourceType: 'video' });
+  const image = (id: string) => ({ publicId: id, publicUrl: ownUrl(id, 'jpg'), resourceType: 'image' });
   const twoVideos = [video('v1'), video('v2')];
 
   it('rejects more videos than YouTube takes when no item is picked', async () => {
-    const result = await parsePublishRequest({ text: 'hi', youtubeChannels: ['yt1'], cloudinaryMedia: twoVideos });
+    const result = await parsePublishRequest({ text: 'hi', youtubeChannels: ['yt1'], media: twoVideos });
 
     expect(result.success).toBe(false);
     expect(result.error).toBe('YouTube takes at most 1 video per post. Choose which media to send.');
@@ -33,7 +35,7 @@ describe('parsePublishRequest media limits', () => {
     const result = await parsePublishRequest({
       text: 'hi',
       youtubeChannels: ['yt1'],
-      cloudinaryMedia: twoVideos,
+      media: twoVideos,
       mediaSelection: { youtube: ['v2'] },
     });
 
@@ -45,7 +47,7 @@ describe('parsePublishRequest media limits', () => {
     const result = await parsePublishRequest({
       text: 'hi',
       youtubeChannels: ['yt1'],
-      cloudinaryMedia: twoVideos,
+      media: twoVideos,
       mediaSelection: { youtube: ['v1', 'v2'] },
     });
 
@@ -53,11 +55,11 @@ describe('parsePublishRequest media limits', () => {
   });
 
   it('accepts a kind selection that leaves the over-limit kind out', async () => {
-    const images = Array.from({ length: 5 }, (_, i) => ({ ...video(`i${i}`), resourceType: 'image' }));
+    const images = Array.from({ length: 5 }, (_, i) => image(`i${i}`));
     const result = await parsePublishRequest({
       text: 'hi',
       xAccounts: ['x1'],
-      cloudinaryMedia: images,
+      media: images,
       contentSelection: { twitter: ['text'] },
     });
 
@@ -65,34 +67,50 @@ describe('parsePublishRequest media limits', () => {
   });
 
   it('ignores platforms the request does not post to', async () => {
-    const result = await parsePublishRequest({ text: 'hi', facebookPages: ['p1'], cloudinaryMedia: twoVideos });
+    const result = await parsePublishRequest({ text: 'hi', facebookPages: ['p1'], media: twoVideos });
 
     expect(result.success).toBe(true);
   });
 });
 
-describe('parsePublishRequest media thumbnails', () => {
-  const thumbnail = { publicId: 'thumb1', publicUrl: 'https://res.cloudinary.com/thumb1.jpg' };
+describe('parsePublishRequest media', () => {
+  const thumbnail = { publicId: 'thumb1', publicUrl: `https://mb.example/media/${'t'.repeat(22)}.jpg` };
   const item = (resourceType: 'image' | 'video', extra: object) => ({
     publicId: 'm1',
-    publicUrl: 'https://res.cloudinary.com/m1',
+    publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`,
     resourceType,
     ...extra,
   });
 
   it('keeps the thumbnail of a video', async () => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [item('video', { thumbnail })] });
+    const { media } = await parsed({ media: [item('video', { thumbnail })] });
 
-    expect(cloudinaryMedia[0].thumbnail).toEqual(thumbnail);
+    expect(media[0].thumbnail).toEqual(thumbnail);
   });
 
   it.each([
     ['an image', item('image', { thumbnail })],
     ['a video with a malformed thumbnail', item('video', { thumbnail: { publicUrl: 42 } })],
-  ])('drops the thumbnail of %s', async (_case, media) => {
-    const { cloudinaryMedia } = await parsed({ cloudinaryMedia: [media] });
+  ])('drops the thumbnail of %s', async (_case, input) => {
+    const { media } = await parsed({ media: [input] });
 
-    expect(cloudinaryMedia).toHaveLength(1);
-    expect(cloudinaryMedia[0]).not.toHaveProperty('thumbnail');
+    expect(media).toHaveLength(1);
+    expect(media[0]).not.toHaveProperty('thumbnail');
+  });
+});
+
+describe('parsePublishRequest media URLs', () => {
+  const item = { publicId: 'm1', publicUrl: `https://mb.example/media/${'m'.repeat(22)}.jpg`, resourceType: 'video', originalFilename: 'clip.mp4' };
+
+  it.each([
+    ['a file on another host', { ...item, publicUrl: 'https://cdn.example/clip.mp4' }],
+    ['a thumbnail on another host', { ...item, thumbnail: { publicId: 't1', publicUrl: 'https://cdn.example/t1.jpg' } }],
+  ])('refuses %s', async (_case, input) => {
+    const result = await parsePublishRequest({ text: 'hi', media: [input] });
+
+    expect(result).toEqual({
+      success: false,
+      error: expect.stringMatching(/^Media "clip\.mp4": https:\/\/cdn\.example\/\S+ is not a media URL of this app/),
+    });
   });
 });

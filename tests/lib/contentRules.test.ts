@@ -143,6 +143,11 @@ describe('media count limits', () => {
     expect(fitContent('instagram', ['video'], { video: 2 })).toEqual({ status: 'unsupported' });
   });
 
+  it('limits TikTok photo posts to 35 images', () => {
+    expect(fitContent('tiktok', ['text', 'image'], { image: 35 })).toEqual({ status: 'ok' });
+    expect(fitContent('tiktok', ['text', 'image'], { image: 36 })).toEqual({ status: 'unsupported' });
+  });
+
   it('applies the limits when resolving and when asking for a choice', () => {
     expect(resolveContent('twitter', ['text', 'image'], undefined, { image: 5 })).toBeNull();
     expect(resolveContent('twitter', ['text', 'image'], ['text'], { image: 5 })).toEqual(['text']);

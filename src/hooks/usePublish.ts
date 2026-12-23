@@ -249,7 +249,7 @@ export function usePublish(): UsePublishReturn {
         }
       });
 
-      // Build JSON payload with Cloudinary URLs (no file upload needed)
+      // JSON payload with the URLs of the already uploaded media
       const payload = {
         text: postText,
         facebookPages: selectedFacebookPages,
@@ -264,8 +264,7 @@ export function usePublish(): UsePublishReturn {
         tiktokSettings,
         contentSelection,
         mediaSelection,
-        // Send Cloudinary media info instead of raw files
-        cloudinaryMedia: uploadedMedia.map((media) => ({
+        media: uploadedMedia.map((media) => ({
           publicId: media.publicId,
           publicUrl: media.publicUrl,
           resourceType: media.resourceType,

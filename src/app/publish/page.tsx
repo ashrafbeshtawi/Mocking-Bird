@@ -521,6 +521,7 @@ function PublishPageInner() {
   const showYouTubeTitle =
     selectedYouTubeChannels.length > 0 && (youtubePlan.fit.status !== 'unsupported' || youtubePlan.canPickMedia);
   const showTikTokSettings = selectedTikTokAccounts.length > 0 && tiktokPlan.sent !== null;
+  const isTikTokPhotoPost = tiktokPlan.sent?.includes('image') ?? false;
   // Selected destinations whose platform can take the post (or has a choice made)
   const selectedCount = platforms.reduce(
     (count, platform) => count + (planFor(platform).sent !== null ? selectedPerPlatform[platform] : 0),
@@ -818,6 +819,7 @@ function PublishPageInner() {
                     <TikTokSettingsField
                       accountIds={selectedTikTokAccounts}
                       videoUrl={tiktokPlan.media.find((m) => m.resourceType === 'video')?.previewUrl}
+                      isPhotoPost={isTikTokPhotoPost}
                       value={tiktokSettings}
                       onChange={setTiktokSettings}
                       onReadyChange={setIsTiktokReady}

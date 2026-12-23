@@ -1,17 +1,19 @@
-import { MediaFile, SuccessfulPublishResult, FailedPublishResult } from '@/types/interfaces';
+import { SuccessfulPublishResult, FailedPublishResult } from '@/types/interfaces';
 import type { ContentSelection, MediaSelection } from './contentRules';
 import type { TikTokPostSettings } from '@/lib/tiktok';
 
-/** A custom thumbnail for a video: a JPEG uploaded to Cloudinary. */
+/** A custom thumbnail for a video: an uploaded JPEG. */
 export interface MediaThumbnail {
   publicId: string;
   publicUrl: string;
 }
 
 /**
- * Cloudinary media info sent from the frontend
+ * An uploaded media item, as the frontend sends it and drafts / publish history
+ * store it. The file is in our media store: publicUrl <NEXTAUTH_URL>/media/<id>.<ext>,
+ * publicId the id, format the extension.
  */
-export interface CloudinaryMediaInfo {
+export interface MediaInfo {
   publicId: string;
   publicUrl: string;
   resourceType: 'image' | 'video';
@@ -39,30 +41,11 @@ export interface PublishRequest {
   youtubeTitle: string;
   tiktokAccounts: string[];
   tiktokSettings: TikTokPostSettings;
-  cloudinaryMedia: CloudinaryMediaInfo[];
+  media: MediaInfo[];
   /** Per platform, which kinds of the post to send; a platform without an entry gets everything. */
   contentSelection: ContentSelection;
   /** Per platform, which media items to send; a platform without an entry gets all of them. */
   mediaSelection: MediaSelection;
-}
-
-/**
- * Result of media processing
- */
-export interface ProcessedMedia {
-  files: MediaFile[];
-  errors: string[];
-  totalFiles: number;
-  allFailed: boolean;
-}
-
-/**
- * Context passed through the publish flow
- */
-export interface PublishContext {
-  userId: string;
-  media: ProcessedMedia;
-  reportLogger: ReportLogger;
 }
 
 /**

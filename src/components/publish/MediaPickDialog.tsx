@@ -24,7 +24,7 @@ import type { Platform } from '@/types/accounts';
 export interface PickableMedia extends PostMedia {
   publicUrl: string;
   originalFilename?: string;
-  /** Local preview of a fresh upload; falls back to the Cloudinary URL. */
+  /** Local preview of a fresh upload; falls back to the media URL. */
   previewUrl?: string;
   thumbnail?: { publicUrl: string };
 }

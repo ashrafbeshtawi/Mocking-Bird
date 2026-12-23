@@ -181,7 +181,7 @@ describe('usePublish media count limits', () => {
     expect(body.facebookPages).toEqual(['p1']);
     // Facebook takes both videos, so its stale pick is not sent.
     expect(body.mediaSelection).toEqual({ youtube: ['v2'] });
-    expect(body.cloudinaryMedia).toHaveLength(2);
+    expect(body.media).toHaveLength(2);
   });
 });
 

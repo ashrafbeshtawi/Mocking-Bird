@@ -13,7 +13,7 @@ export type MediaCounts = Partial<Record<MediaKind, number>>;
 export type ContentSelection = Partial<Record<Platform, ContentKind[]>>;
 
 /**
- * Per platform, the media items (Cloudinary public IDs) the user picked to send when
+ * Per platform, the media items (publicIds) the user picked to send when
  * the post has more media than the platform takes, e.g. which of two videos goes to YouTube.
  */
 export type MediaSelection = Partial<Record<Platform, string[]>>;
@@ -45,7 +45,8 @@ export const PLATFORM_CONTENT_RULES: Record<Platform, PlatformContentRules> = {
   instagram: { supported: ['image', 'video'], mixes: [['text', 'image'], ['text', 'video']], max: { image: 10, video: 1 } },
   linkedin: { supported: ['text', 'image', 'video'], mixes: [['text', 'image'], ['text', 'video']], max: { image: 20, video: 1 } },
   youtube: { supported: ['video'], mixes: [['text', 'video']], max: { video: 1 } },
-  tiktok: { supported: ['video'], mixes: [['text', 'video']], max: { video: 1 } },
+  // One video, or a photo post (images uploaded to our media store; TIKTOK_MAX_PHOTOS in publishers/tiktok.ts)
+  tiktok: { supported: ['image', 'video'], mixes: [['text', 'image'], ['text', 'video']], max: { image: 35, video: 1 } },
 };
 
 /** How a post fits a platform's rules. `partial` lists the largest sendable subsets. */
