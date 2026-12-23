@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
+import { fetchMedia } from '@/lib/media/files';
 import { GOOGLE_REVOKE_URL, GOOGLE_TOKEN_URL, YOUTUBE_TITLE_MAX } from '@/lib/youtube';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 import { fetchWithTimeout } from './http';
@@ -28,7 +29,7 @@ export interface YouTubePublishOptions {
   title: string;
   /** The post text, used as the video's description. */
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface YouTubePublishResult {
@@ -131,7 +132,7 @@ export class YouTubePublisher {
     token: YouTubeChannelToken,
     options: YouTubePublishOptions
   ): Promise<{ videoId: string; warning?: string }> {
-    const media = options.cloudinaryMedia ?? [];
+    const media = options.media ?? [];
     const videos = media.filter((m) => m.resourceType === 'video');
     if (videos.length !== 1 || media.length !== 1) {
       throw new Error('YouTube uploads take exactly one video.');
@@ -139,8 +140,8 @@ export class YouTubePublisher {
     const video = videos[0];
     const accessToken = await this.freshAccessToken(token);
 
-    // ponytail: buffers the whole video in memory; stream from Cloudinary if large videos exhaust RAM.
-    const download = await fetchWithTimeout(video.publicUrl);
+    // ponytail: buffers the whole video in memory; stream it from the bucket if large videos exhaust RAM.
+    const download = await fetchMedia(video.publicUrl);
     if (!download.ok) throw new Error(`Could not download video ${video.publicUrl} (HTTP ${download.status})`);
     const contentType = download.headers.get('content-type') ?? 'video/*';
     const bytes = await download.arrayBuffer();
@@ -196,7 +197,7 @@ export class YouTubePublisher {
   }
 
   private async setThumbnail(accessToken: string, videoId: string, thumbnailUrl: string): Promise<void> {
-    const image = await fetchWithTimeout(thumbnailUrl);
+    const image = await fetchMedia(thumbnailUrl);
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }

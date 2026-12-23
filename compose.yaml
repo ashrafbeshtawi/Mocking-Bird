@@ -1,7 +1,8 @@
 # Local development: `docker compose up`
-# App with hot reload on http://localhost:3000, Postgres on localhost:5433.
+# App with hot reload on http://localhost:3000, Postgres on localhost:5433,
+# Garage (S3, media uploads) on localhost:3900.
 # The app reads .env from the bind mount like `npm run dev` does; only
-# DATABASE_STRING is overridden so it points at the db container.
+# DATABASE_STRING and the S3_* values are overridden so they point at the containers.
 services:
   db:
     image: postgres:16-alpine
@@ -18,6 +19,27 @@ services:
       timeout: 3s
       retries: 20
 
+  # Media bucket. --single-node --default-bucket create the layout, the key and
+  # the bucket from the GARAGE_DEFAULT_* values on start; .example.env has the same key.
+  garage:
+    image: dxflrs/garage:v2.6.0
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: "0000000000000000000000000000000000000000000000000000000000000001"
+      GARAGE_DEFAULT_ACCESS_KEY: GK000000000000000000000001
+      GARAGE_DEFAULT_SECRET_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
+      GARAGE_DEFAULT_BUCKET: mockingbird-media
+    volumes:
+      - ./dev/garage.toml:/etc/garage.toml:ro
+      - garage:/var/lib/garage
+    ports:
+      - "3900:3900"
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
   app:
     image: node:22-alpine
     working_dir: /app
@@ -26,6 +48,10 @@ services:
     command: sh -c "npm install && npm run migrate && npm run dev"
     environment:
       DATABASE_STRING: postgresql://postgres:dev@db:5432/mockingbird
+      S3_ENDPOINT: http://garage:3900
+      S3_BUCKET: mockingbird-media
+      S3_ACCESS_KEY_ID: GK000000000000000000000001
+      S3_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
     ports:
       - "3000:3000"
     volumes:
@@ -35,8 +61,11 @@ services:
     depends_on:
       db:
         condition: service_healthy
+      garage:
+        condition: service_healthy
 
 volumes:
   pgdata:
+  garage:
   node_modules:
   next_cache:

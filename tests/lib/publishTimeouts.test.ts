@@ -8,7 +8,6 @@ import { FacebookPublisher } from '@/lib/publishers/facebook';
 import { InstagramPublisher } from '@/lib/publishers/instagram';
 import { ApiRequestError, TwitterApi } from 'twitter-api-v2';
 import { PUBLISH_TIMEOUT_MS, createPublishHttp, fetchWithTimeout, publishTimeoutPlugin } from '@/lib/publishers/http';
-import { processCloudinaryMedia } from '@/lib/publish/validators/mediaValidator';
 import { requestErrorCause } from '@/lib/publishers/twitterv1.1';
 
 // Accepts every connection and never answers, like a stalled Graph API call.
@@ -65,8 +64,8 @@ describe('publisher HTTP timeouts', () => {
     const { successful, failed } = await publisher.publishToFeed(
       {
         text: 'Hello',
-        cloudinaryMedia: [{
-          publicId: 'a', publicUrl: 'https://res.cloudinary.com/a.jpg', resourceType: 'image', format: 'jpg', originalFilename: 'a.jpg',
+        media: [{
+          publicId: 'a', publicUrl: 'https://mb.example/media/a.jpg', resourceType: 'image', format: 'jpg', originalFilename: 'a.jpg',
         }],
       },
       [{ instagram_account_id: 'ig1', username: 'ig', page_access_token: 'token', facebook_page_id: 'p1' }]
@@ -87,18 +86,6 @@ describe('publisher HTTP timeouts', () => {
     const pending = fetchWithTimeout(baseUrl, { signal: controller.signal }, 60_000);
     controller.abort();
     await expect(pending).rejects.toThrow(/abort/i);
-  });
-
-  it('a hung Cloudinary download ends as a media error instead of hanging the publish', async () => {
-    const result = await processCloudinaryMedia(
-      [{ publicId: 'a', publicUrl: `${baseUrl}/a.jpg`, resourceType: 'image', format: 'jpg', originalFilename: 'a.jpg' }],
-      undefined,
-      100
-    );
-
-    expect(result.files).toEqual([]);
-    expect(result.allFailed).toBe(true);
-    expect(result.errors[0]).toMatch(/a\.jpg.*(timeout|abort)/i);
   });
 
   it('the X client plugin times out a hung request', async () => {

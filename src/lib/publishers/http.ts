@@ -3,8 +3,8 @@ import axios, { type AxiosInstance } from 'axios';
 import type { ITwitterApiClientPlugin } from 'twitter-api-v2';
 
 /**
- * Upper bound for a single publisher HTTP call (upload, post, status poll,
- * media download). Neither axios nor Node's fetch has a total timeout by
+ * Upper bound for a single publisher HTTP call to a platform (upload, post,
+ * status poll). Neither axios nor Node's fetch has a total timeout by
  * default, so one stalled connection would stall the whole publish: no
  * history row, no retry, the SSE stream left open.
  */

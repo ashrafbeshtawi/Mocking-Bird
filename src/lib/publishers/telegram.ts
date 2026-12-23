@@ -1,6 +1,6 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
 import { fetchWithTimeout } from './http';
 
 const logger = createLogger('TelegramPublisher');
@@ -13,7 +13,7 @@ export interface TelegramChannelToken {
 
 export interface TelegramPublishOptions {
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface TelegramPublishResult {
@@ -120,11 +120,11 @@ export class TelegramPublisher {
     successful: TelegramPublishResult[];
     failed: TelegramPublishError[];
   }> {
-    const { text, cloudinaryMedia = [] } = options;
+    const { text, media = [] } = options;
 
     logger.info('Starting Telegram publishing', {
       textLength: text?.length || 0,
-      mediaCount: cloudinaryMedia.length,
+      mediaCount: media.length,
       channelCount: tokens.length,
     });
 
@@ -133,7 +133,7 @@ export class TelegramPublisher {
 
     for (const token of tokens) {
       try {
-        const result = await this.sendMessage(token.channel_id, text, cloudinaryMedia);
+        const result = await this.sendMessage(token.channel_id, text, media);
         successful.push({
           platform: 'telegram',
           channel_id: token.channel_id,
@@ -309,16 +309,16 @@ export class TelegramPublisher {
   private async sendMessage(
     channelId: string,
     text: string,
-    cloudinaryMedia: CloudinaryMediaInfo[]
+    media: MediaInfo[]
   ): Promise<{ message_id: number; chat: { id: number } }> {
     const baseUrl = `https://api.telegram.org/bot${this.botToken}`;
 
     // If we have media, send as photo/video/media group
-    if (cloudinaryMedia.length > 0) {
-      if (cloudinaryMedia.length === 1) {
+    if (media.length > 0) {
+      if (media.length === 1) {
         // Single media
-        const media = cloudinaryMedia[0];
-        const isVideo = media.resourceType === 'video';
+        const item = media[0];
+        const isVideo = item.resourceType === 'video';
         const endpoint = isVideo ? 'sendVideo' : 'sendPhoto';
         const mediaKey = isVideo ? 'video' : 'photo';
 
@@ -327,8 +327,8 @@ export class TelegramPublisher {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: channelId,
-            [mediaKey]: media.publicUrl,
-            cover: isVideo ? media.thumbnail?.publicUrl : undefined,
+            [mediaKey]: item.publicUrl,
+            cover: isVideo ? item.thumbnail?.publicUrl : undefined,
             caption: text || undefined,
             parse_mode: 'HTML',
           }),
@@ -341,7 +341,7 @@ export class TelegramPublisher {
         return data.result;
       } else {
         // Multiple media - use sendMediaGroup
-        const media = cloudinaryMedia.slice(0, 10).map((m, i) => ({
+        const group = media.slice(0, 10).map((m, i) => ({
           type: m.resourceType === 'video' ? 'video' : 'photo',
           media: m.publicUrl,
           caption: i === 0 ? text || undefined : undefined,
@@ -353,7 +353,7 @@ export class TelegramPublisher {
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({
             chat_id: channelId,
-            media,
+            media: group,
           }),
         });
 

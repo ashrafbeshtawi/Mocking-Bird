@@ -1,5 +1,5 @@
 # Throwaway stack for the functional tests: the production image against a
-# fresh Postgres. Host ports 3000 / 5433 match the defaults in helpers.ts.
+# fresh Postgres and Garage. Host ports 3000 / 5433 match the defaults in helpers.ts.
 services:
   postgres:
     image: postgres:16-alpine
@@ -14,6 +14,24 @@ services:
       timeout: 3s
       retries: 20
 
+  # Media bucket. --single-node --default-bucket create the layout, the key and
+  # the bucket from the GARAGE_DEFAULT_* values on start; .example.env has the same key.
+  garage:
+    image: dxflrs/garage:v2.6.0
+    command: ["/garage", "server", "--single-node", "--default-bucket"]
+    environment:
+      GARAGE_RPC_SECRET: "0000000000000000000000000000000000000000000000000000000000000001"
+      GARAGE_DEFAULT_ACCESS_KEY: GK000000000000000000000001
+      GARAGE_DEFAULT_SECRET_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
+      GARAGE_DEFAULT_BUCKET: mockingbird-media
+    volumes:
+      - ../../dev/garage.toml:/etc/garage.toml:ro
+    healthcheck:
+      test: ["CMD", "/garage", "status"]
+      interval: 2s
+      timeout: 3s
+      retries: 20
+
   app:
     build:
       context: ../..
@@ -23,15 +41,19 @@ services:
       # https like in production: the middleware expects the __Secure- session cookie
       # whenever NODE_ENV=production, and Auth.js only uses it when this URL is https.
       NEXTAUTH_URL: https://localhost:3000
-      CLOUDINARY_URL: cloudinary://123456:secret@testcloud
-      CLOUDINARY_UPLOAD_PRESET: testpreset
       # Placeholder keys like production has; no test reaches the X API.
       X_API_KEY: functional-test-key
       X_API_KEY_SECRET: functional-test-secret
+      S3_ENDPOINT: http://garage:3900
+      S3_BUCKET: mockingbird-media
+      S3_ACCESS_KEY_ID: GK000000000000000000000001
+      S3_SECRET_ACCESS_KEY: "0000000000000000000000000000000000000000000000000000000000000001"
     ports:
       - "3000:3000"
     depends_on:
       postgres:
+        condition: service_healthy
+      garage:
         condition: service_healthy
     healthcheck:
       test: ["CMD", "wget", "-qO-", "http://127.0.0.1:3000/"]

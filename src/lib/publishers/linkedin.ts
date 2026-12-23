@@ -1,6 +1,7 @@
 import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
-import { CloudinaryMediaInfo } from '@/lib/publish/types';
+import { MediaInfo } from '@/lib/publish/types';
+import { fetchMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
 import { fetchWithTimeout } from './http';
 
@@ -22,7 +23,7 @@ export interface LinkedInAccountToken {
 
 export interface LinkedInPublishOptions {
   text: string;
-  cloudinaryMedia?: CloudinaryMediaInfo[];
+  media?: MediaInfo[];
 }
 
 export interface LinkedInPublishResult {
@@ -98,7 +99,7 @@ export class LinkedInPublisher {
     if (new Date(token.expires_at) <= new Date()) {
       throw new Error('LinkedIn access has expired. Reconnect the account on the dashboard.');
     }
-    const media = options.cloudinaryMedia ?? [];
+    const media = options.media ?? [];
     const videos = media.filter((m) => m.resourceType === 'video');
     if (videos.length > 0 && media.length > 1) {
       throw new Error('LinkedIn posts can contain one video, without other media.');
@@ -145,7 +146,7 @@ export class LinkedInPublisher {
     if (!init.ok) throw await this.apiError(init, 'initialize image upload');
     const { value } = (await init.json()) as { value: { uploadUrl: string; image: string } };
 
-    const image = await fetchWithTimeout(imageUrl);
+    const image = await fetchMedia(imageUrl);
     if (!image.ok) throw new Error(`Could not download image ${imageUrl} (HTTP ${image.status})`);
 
     const upload = await fetchWithTimeout(value.uploadUrl, {
@@ -168,8 +169,8 @@ export class LinkedInPublisher {
     videoUrl: string,
     thumbnailUrl?: string
   ): Promise<{ urn: string; warning?: string }> {
-    // ponytail: buffers the whole video in memory; stream ranges from Cloudinary if large videos exhaust RAM.
-    const download = await fetchWithTimeout(videoUrl);
+    // ponytail: buffers the whole video in memory; read the parts from the bucket by range if large videos exhaust RAM.
+    const download = await fetchMedia(videoUrl);
     if (!download.ok) throw new Error(`Could not download video ${videoUrl} (HTTP ${download.status})`);
     const bytes = new Uint8Array(await download.arrayBuffer());
 
@@ -236,7 +237,7 @@ export class LinkedInPublisher {
 
   private async uploadThumbnail(uploadUrl: string | undefined, thumbnailUrl: string): Promise<void> {
     if (!uploadUrl) throw new ThumbnailError('LinkedIn did not return a thumbnail upload URL.', false);
-    const image = await fetchWithTimeout(thumbnailUrl);
+    const image = await fetchMedia(thumbnailUrl);
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }
