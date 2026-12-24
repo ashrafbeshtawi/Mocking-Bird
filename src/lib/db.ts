@@ -3,7 +3,8 @@ import { Pool } from 'pg';
 // Create a single instance of the PostgreSQL pool (DATABASE_STRING is checked at startup, src/lib/env.ts)
 const pool = new Pool({
   connectionString: process.env.DATABASE_STRING,
-  // You can add other pool configurations here, e.g., max, idleTimeoutMillis
+  // Fail fast instead of waiting forever when every pooled client is checked out.
+  connectionTimeoutMillis: 10_000,
 });
 
 // Add an error listener to the pool
