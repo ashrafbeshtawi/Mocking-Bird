@@ -13,8 +13,9 @@ const VIDEOS_URL = 'https://www.googleapis.com/youtube/v3/videos';
 // How long to wait between checks while YouTube processes an upload: every 5 s for up to 5 minutes.
 export const PROCESSING_POLL_DELAYS_MS: number[] = Array(60).fill(5_000);
 const DESCRIPTION_MAX = 5000;
-// Refresh tokens this close to expiry, so they cannot lapse mid-upload.
-const TOKEN_EXPIRY_MARGIN_MS = 5 * 60_000;
+// Refresh tokens this close to expiry, so they last through the upload, up to 5 minutes of waiting for
+// YouTube to process the video, and the thumbnail.
+const TOKEN_EXPIRY_MARGIN_MS = 15 * 60_000;
 // Videos from API projects that have not passed YouTube's compliance audit are locked to private.
 const PRIVACY_STATUS = 'private';
 
@@ -226,8 +227,8 @@ export class YouTubePublisher {
 
   /**
    * Checks the upload's processing status until YouTube is done with it, pausing for each delay in
-   * `processingPollDelaysMs` between checks. Returns the final status (succeeded, failed, terminated,
-   * rejected), or 'processing' when YouTube was still at it after the last check.
+   * `processingPollDelaysMs` between checks. Returns the final status (succeeded, failed, terminated),
+   * or 'processing' when YouTube was still at it after the last check.
    */
   private async waitForProcessing(accessToken: string, videoId: string): Promise<string> {
     for (const delay of [0, ...this.processingPollDelaysMs]) {

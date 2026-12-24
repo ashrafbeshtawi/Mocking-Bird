@@ -98,6 +98,13 @@ describe('YouTubePublisher', () => {
     expect(callTo('https://www.googleapis.com/upload/')[1].headers.Authorization).toBe('Bearer fresh');
   });
 
+  it('refreshes an access token that would expire while YouTube processes the video', async () => {
+    await publisher.publishToAccounts({ title: '', text: '', media: [video] }, [channel(10 * 60_000)]);
+
+    expect(callTo('https://oauth2.googleapis.com/token')).toBeDefined();
+    expect(callTo('https://www.googleapis.com/upload/')[1].headers.Authorization).toBe('Bearer fresh');
+  });
+
   it('asks to reconnect when the refresh token is rejected', async () => {
     fetchMock.mockImplementation(async () => new Response('{"error":"invalid_grant"}', { status: 400 }));
 
