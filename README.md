@@ -129,7 +129,7 @@ docker compose -f tests/functional/compose.yaml down -v
 Mockingbird exposes an MCP (Model Context Protocol) endpoint at `/api/mcp` so AI clients like Claude can manage your drafts. Available tools:
 
 - `list_connected_accounts` — the connected accounts the token may use, each with platform, id and name
-- `list_drafts` / `search_drafts` / `add_draft` / `edit_draft` / `delete_draft` — manage post drafts (text, target accounts, optional media URLs); listing and search are paginated (`limit`/`offset`, response includes `total`) and take `last_days` to return only drafts updated in the last N days
+- `list_drafts` / `search_drafts` / `add_draft` / `edit_draft` / `delete_draft` — manage post drafts (text, target accounts, optional media URLs); an Instagram target can set `placements` (`feed`, `story` or both, default feed); listing and search are paginated (`limit`/`offset`, response includes `total`) and take `last_days` to return only drafts updated in the last N days
 - `create_media_upload` / `list_media` — upload a file from the client's machine for drafts. `create_media_upload` returns a one-time link (valid 15 minutes) to POST the raw file to, for example with `curl --data-binary @photo.jpg -H "Content-Type: image/jpeg" <link>`; the answer's `publicUrl` goes into a draft's `media`. `list_media` lists the files still stored, with when each expires
 - `get_publish_history` — what was posted where and whether it succeeded, newest first; paginated like the draft listing, `last_days` limits it to the last N days (report texts omitted for efficiency)
 
