@@ -137,7 +137,7 @@ export async function executePublish(
   const tiktok = contentFor('tiktok', options);
   const tiktokOptions = { text: tiktok.text.trim(), settings: options.tiktokSettings ?? EMPTY_TIKTOK_SETTINGS, media: tiktok.media };
 
-  // Facebook and Twitter use downloaded media files (buffers)
+  // Facebook fetches the files from their URLs, X gets them streamed from the bucket
   const facebookOptions = {
     text: facebook.text.trim() || undefined,
     files: facebook.mediaFiles.length > 0 ? facebook.mediaFiles : undefined

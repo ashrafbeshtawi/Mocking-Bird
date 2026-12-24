@@ -12,11 +12,52 @@ const mockedAxios = axios as jest.Mocked<typeof axios>;
 const page: FacebookPageToken = { page_id: 'p1', page_name: 'Ada Page', page_access_token: 'page-token' };
 
 const video: MediaFile = {
-  buffer: Buffer.from('video'),
+  url: buildMediaUrl('video1', 'mp4'),
   filename: 'launch.mp4',
   mimetype: 'video/mp4',
   thumbnailUrl: buildMediaUrl('thumb1'),
 };
+
+const photo: MediaFile = { url: buildMediaUrl('photo1'), filename: 'cat.jpg', mimetype: 'image/jpeg' };
+
+describe('FacebookPublisher media', () => {
+  const publisher = new FacebookPublisher({} as Pool, [0, 0, 0]);
+
+  beforeEach(() => {
+    mockedAxios.post.mockReset();
+    mockedAxios.post.mockResolvedValue({ data: { id: 'm1' } });
+    jest.spyOn(console, 'info').mockImplementation(() => {});
+  });
+
+  afterEach(() => jest.restoreAllMocks());
+
+  it('lets Facebook fetch a video from its public URL instead of uploading the bytes', async () => {
+    const { failed } = await publisher.publishToPages({ text: 'Launch', files: [{ ...video, thumbnailUrl: undefined }] }, [page]);
+
+    expect(failed).toEqual([]);
+    expect(mockedAxios.post).toHaveBeenCalledWith(
+      'https://graph.facebook.com/v19.0/p1/videos',
+      { file_url: video.url, published: true, description: 'Launch' },
+      expect.objectContaining({ headers: expect.objectContaining({ Authorization: 'Bearer page-token' }) })
+    );
+  });
+
+  it('lets Facebook fetch photos from their public URLs, then posts them together', async () => {
+    const { failed } = await publisher.publishToPages({ text: 'Cats', files: [photo] }, [page]);
+
+    expect(failed).toEqual([]);
+    expect(mockedAxios.post).toHaveBeenCalledWith(
+      'https://graph.facebook.com/v19.0/p1/photos',
+      { url: photo.url, published: false },
+      expect.anything()
+    );
+    expect(mockedAxios.post).toHaveBeenCalledWith(
+      'https://graph.facebook.com/v19.0/p1/feed',
+      { attached_media: [{ media_fbid: 'm1' }], message: 'Cats' },
+      expect.anything()
+    );
+  });
+});
 
 describe('FacebookPublisher video thumbnails', () => {
   const publisher = new FacebookPublisher({} as Pool, [0, 0, 0]);

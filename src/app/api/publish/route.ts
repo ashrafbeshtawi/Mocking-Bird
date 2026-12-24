@@ -2,7 +2,7 @@ import { NextResponse } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, buildAndSaveResponse, buildErrorResponse } from '@/lib/publish/services/reportService';
 import { executePublish } from '@/lib/publish/orchestrator';
@@ -75,12 +75,12 @@ export async function POST(req: Request) {
       });
     }
 
-    // 5. Read the media files from the bucket for Facebook and X
-    // Only Facebook and X need the files themselves; the other platforms get the media URLs
-    const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
+    // 5. Check that the media files are still in the bucket, for Facebook and X
+    // The other platforms get the media URLs and report a missing file themselves
+    const needsFiles = facebookPages.length > 0 || xAccounts.length > 0;
     let mediaFiles: MediaFile[] = [];
     try {
-      if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+      if (needsFiles) mediaFiles = await checkMediaFiles(media, reportLogger);
     } catch (error) {
       const message = (error as Error).message;
       return await buildAndSaveResponse({

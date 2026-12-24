@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server';
 import pool from '@/lib/db';
 import { createLogger } from '@/lib/logger';
 import { validateUserId, validateTextContent, validateAccountArrays, parsePublishRequest, hasAnyDestination } from '@/lib/publish/validators/requestValidator';
-import { readMediaFiles } from '@/lib/publish/mediaFiles';
+import { checkMediaFiles } from '@/lib/publish/mediaFiles';
 import { fetchAllTokens, validateMissingAccounts, formatMissingAccounts, hasMissingAccounts } from '@/lib/publish/services/tokenService';
 import { createReportLogger, savePublishReport, determinePublishStatus, extractPublishDestinations } from '@/lib/publish/services/reportService';
 import { executePublishWithProgress, type ProgressCallback, type AccountProgressCallback, type AccountProgress } from '@/lib/publish/orchestrator';
@@ -110,11 +110,11 @@ export async function POST(req: NextRequest) {
         totalSteps: STEPS.PREPARING_MEDIA.total
       });
 
-      // Read the media files from the bucket for Facebook and X
-      const needsDownload = facebookPages.length > 0 || xAccounts.length > 0;
+      // Check that the media files are still in the bucket, for Facebook and X
+      const needsFiles = facebookPages.length > 0 || xAccounts.length > 0;
       let mediaFiles: MediaFile[] = [];
       try {
-        if (needsDownload) mediaFiles = await readMediaFiles(media, reportLogger);
+        if (needsFiles) mediaFiles = await checkMediaFiles(media, reportLogger);
       } catch (error) {
         await sendEvent('error', { message: (error as Error).message });
         return;
