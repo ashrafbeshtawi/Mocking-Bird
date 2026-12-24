@@ -12,8 +12,9 @@ const THUMBNAIL_URL = 'https://www.googleapis.com/upload/youtube/v3/thumbnails/s
 const DESCRIPTION_MAX = 5000;
 // Refresh tokens this close to expiry, so they cannot lapse mid-upload.
 const TOKEN_EXPIRY_MARGIN_MS = 5 * 60_000;
-// Videos from API projects that have not passed YouTube's compliance audit are locked to private.
-const PRIVACY_STATUS = 'private';
+// Uploads go out public. YouTube needs no compliance audit for public uploads within the default quota
+// (https://developers.google.com/youtube/v3/guides/quota_and_compliance_audits).
+const PRIVACY_STATUS = 'public';
 
 export interface YouTubeChannelToken {
   channel_id: string;

@@ -70,7 +70,7 @@ describe('YouTubePublisher', () => {
 
   const callTo = (prefix: string) => fetchMock.mock.calls.find(([url]) => String(url).startsWith(prefix));
 
-  it('uploads the video as private with the post text as its metadata', async () => {
+  it('uploads the video as public with the post text as its metadata', async () => {
     const { successful, failed } = await publisher.publishToAccounts(
       { title: 'Launch day', text: 'We shipped it.', media: [video] },
       [channel(3_600_000)]
@@ -82,7 +82,7 @@ describe('YouTubePublisher', () => {
     expect(init.headers).toMatchObject({ Authorization: 'Bearer access', 'X-Upload-Content-Length': '3' });
     expect(JSON.parse(init.body)).toEqual({
       snippet: { title: 'Launch day', description: 'We shipped it.' },
-      status: { privacyStatus: 'private', selfDeclaredMadeForKids: false },
+      status: { privacyStatus: 'public', selfDeclaredMadeForKids: false },
     });
     expect(callTo('https://oauth2.googleapis.com/token')).toBeUndefined();
   });
