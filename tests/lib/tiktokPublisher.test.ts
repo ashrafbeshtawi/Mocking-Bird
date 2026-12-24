@@ -1,5 +1,10 @@
 import type { Pool } from 'pg';
-import { TikTokPublisher, revokeTikTokTokens, type TikTokAccountToken } from '@/lib/publishers/tiktok';
+import {
+  TikTokPublisher,
+  TIKTOK_STILL_PROCESSING_WARNING,
+  revokeTikTokTokens,
+  type TikTokAccountToken,
+} from '@/lib/publishers/tiktok';
 import { EMPTY_TIKTOK_SETTINGS, type TikTokPostSettings } from '@/lib/tiktok';
 import type { MediaInfo } from '@/lib/publish/types';
 
@@ -37,21 +42,31 @@ describe('TikTokPublisher', () => {
   let query: jest.Mock;
   let publisher: TikTokPublisher;
   let fetchMock: jest.SpyInstance;
+  /** Raw JSON bodies the status endpoint returns, one per poll; the last one repeats. */
+  let statusBodies: string[];
+
+  const statusBody = (data: object) => JSON.stringify({ data, error: { code: 'ok' } });
 
   beforeEach(() => {
     query = jest.fn().mockResolvedValue({ rows: [] });
-    publisher = new TikTokPublisher({ query } as unknown as Pool);
+    publisher = new TikTokPublisher({ query } as unknown as Pool, { intervalMs: 0, timeoutMs: 1_000 });
+    statusBodies = [statusBody({ status: 'PUBLISH_COMPLETE' })];
     fetchMock = jest.spyOn(global, 'fetch').mockImplementation(async (url) => {
       const u = String(url);
       if (u.endsWith('/v2/post/publish/creator_info/query/')) return json({ data: creatorData, error: { code: 'ok' } });
       if (u.endsWith('/v2/post/publish/video/init/')) {
         return json({ data: { publish_id: 'pub-42' }, error: { code: 'ok' } });
       }
+      if (u.endsWith('/v2/post/publish/status/fetch/')) {
+        const body = statusBodies.length > 1 ? statusBodies.shift()! : statusBodies[0];
+        return new Response(body, { status: 200, headers: { 'Content-Type': 'application/json' } });
+      }
       if (u.endsWith('/v2/oauth/token/')) return json({ access_token: 'fresh', refresh_token: 'rotated', expires_in: 86400 });
       throw new Error(`unexpected fetch ${u}`);
     });
     jest.spyOn(console, 'info').mockImplementation(() => {});
     jest.spyOn(console, 'error').mockImplementation(() => {});
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
   });
 
   afterEach(() => jest.restoreAllMocks());
@@ -83,6 +98,89 @@ describe('TikTokPublisher', () => {
     });
   });
 
+  it('waits for TikTok to publish and stores the public post id, keeping its 64-bit precision', async () => {
+    statusBodies = [
+      statusBody({ status: 'PROCESSING_UPLOAD' }),
+      statusBody({ status: 'PROCESSING_DOWNLOAD' }),
+      // Raw JSON: a post id beyond Number.MAX_SAFE_INTEGER must not be rounded.
+      '{"data":{"status":"PUBLISH_COMPLETE","publicaly_available_post_id":[7301234567890123456]},"error":{"code":"ok"}}',
+    ];
+
+    const { successful, failed } = await publisher.publishToAccounts(
+      { text: '', settings: { ...settings, privacyLevel: 'PUBLIC_TO_EVERYONE' }, media: [video] },
+      [account(3_600_000)]
+    );
+
+    expect(failed).toEqual([]);
+    expect(successful).toEqual([
+      { platform: 'tiktok', account_id: 'oid-1', name: 'Ada Dances', post_id: '7301234567890123456' },
+    ]);
+    const statusCalls = fetchMock.mock.calls.filter(([url]) => String(url).endsWith('/v2/post/publish/status/fetch/'));
+    expect(statusCalls).toHaveLength(3);
+    expect(JSON.parse(statusCalls[0][1].body)).toEqual({ publish_id: 'pub-42' });
+  });
+
+  it('fails the post with TikTok\'s reason when TikTok rejects the video after pulling it', async () => {
+    statusBodies = [
+      statusBody({ status: 'PROCESSING_UPLOAD' }),
+      statusBody({ status: 'FAILED', fail_reason: 'spam_risk_too_many_posts' }),
+    ];
+
+    const { successful, failed } = await publisher.publishToAccounts(
+      { text: '', settings, media: [video] },
+      [account(3_600_000)]
+    );
+
+    expect(successful).toEqual([]);
+    expect(failed).toEqual([
+      {
+        platform: 'tiktok',
+        account_id: 'oid-1',
+        name: 'Ada Dances',
+        error: {
+          message:
+            'TikTok rejected the post (spam_risk_too_many_posts): The account has reached TikTok\'s daily post limit. Try again tomorrow.',
+        },
+      },
+    ]);
+  });
+
+  it('names an unknown fail_reason as is', async () => {
+    statusBodies = [statusBody({ status: 'FAILED', fail_reason: 'something_new' })];
+
+    const { failed } = await publisher.publishToAccounts({ text: '', settings, media: [video] }, [account(3_600_000)]);
+
+    expect(failed[0].error.message).toBe('TikTok rejected the post (something_new)');
+  });
+
+  it('reports success with a note when TikTok is still processing at the deadline', async () => {
+    publisher = new TikTokPublisher({ query } as unknown as Pool, { intervalMs: 1, timeoutMs: 20 });
+    statusBodies = [statusBody({ status: 'PROCESSING_DOWNLOAD' })];
+
+    const { successful, failed } = await publisher.publishToAccounts(
+      { text: '', settings, media: [video] },
+      [account(3_600_000)]
+    );
+
+    expect(failed).toEqual([]);
+    expect(successful).toEqual([
+      { platform: 'tiktok', account_id: 'oid-1', name: 'Ada Dances', post_id: 'pub-42', warning: TIKTOK_STILL_PROCESSING_WARNING },
+    ]);
+  });
+
+  it('does not fail a started post when the status check itself errors', async () => {
+    publisher = new TikTokPublisher({ query } as unknown as Pool, { intervalMs: 1, timeoutMs: 20 });
+    statusBodies = [JSON.stringify({ error: { code: 'internal_error', message: 'oops' } })];
+
+    const { successful, failed } = await publisher.publishToAccounts(
+      { text: '', settings, media: [video] },
+      [account(3_600_000)]
+    );
+
+    expect(failed).toEqual([]);
+    expect(successful[0].warning).toBe(TIKTOK_STILL_PROCESSING_WARNING);
+  });
+
   it('refreshes an expiring token and stores the rotated refresh token', async () => {
     await publisher.publishToAccounts({ text: '', settings, media: [video] }, [account(60_000)]);
 
@@ -106,6 +204,20 @@ describe('TikTokPublisher', () => {
   it('surfaces TikTok\'s reason when it refuses the post', async () => {
     fetchMock.mockImplementation(async (url) =>
       String(url).endsWith('/creator_info/query/')
+        ? json({ error: { code: 'reached_active_user_cap', message: 'Daily active user cap reached' } }, 200)
+        : new Response(null, { status: 500 })
+    );
+
+    const { failed } = await publisher.publishToAccounts({ text: '', settings, media: [video] }, [account(3_600_000)]);
+
+    expect(failed[0].error.message).toBe(
+      "TikTok could not read the account's posting options (HTTP 200, reached_active_user_cap): Daily active user cap reached"
+    );
+  });
+
+  it('explains the daily post limit in plain words', async () => {
+    fetchMock.mockImplementation(async (url) =>
+      String(url).endsWith('/creator_info/query/')
         ? json({ error: { code: 'spam_risk_too_many_posts', message: 'Daily post cap reached' } }, 200)
         : new Response(null, { status: 500 })
     );
@@ -113,7 +225,8 @@ describe('TikTokPublisher', () => {
     const { failed } = await publisher.publishToAccounts({ text: '', settings, media: [video] }, [account(3_600_000)]);
 
     expect(failed[0].error.message).toBe(
-      "TikTok could not read the account's posting options (HTTP 200, spam_risk_too_many_posts): Daily post cap reached"
+      "TikTok could not read the account's posting options (HTTP 200, spam_risk_too_many_posts): " +
+      "The account has reached TikTok's daily post limit. Try again tomorrow."
     );
   });
 
@@ -186,6 +299,7 @@ describe('TikTokPublisher', () => {
 
       expect(failed).toEqual([]);
       expect(successful[0].post_id).toBe('photo-7');
+      expect(JSON.parse(callTo('/v2/post/publish/status/fetch/')[1].body)).toEqual({ publish_id: 'photo-7' });
       expect(JSON.parse(callTo('/v2/post/publish/content/init/')[1].body)).toEqual({
         post_info: {
           description: 'Gallery',
