@@ -191,6 +191,8 @@ export interface MediaFile {
   mimetype: string;
   /** Videos only: URL of the custom thumbnail. */
   thumbnailUrl?: string;
+  /** publicId of the media item the file was read from. */
+  publicId?: string;
 }
 
 export interface TwitterMediaUploadResult {

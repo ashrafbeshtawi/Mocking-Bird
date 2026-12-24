@@ -18,6 +18,61 @@ describe('hasAnyDestination', () => {
   });
 });
 
+describe('parsePublishRequest media limits', () => {
+  const ownUrl = (id: string, ext: string) => `https://mb.example/media/${id.padEnd(22, 'x')}.${ext}`;
+  const video = (id: string) => ({ publicId: id, publicUrl: ownUrl(id, 'mp4'), resourceType: 'video' });
+  const image = (id: string) => ({ publicId: id, publicUrl: ownUrl(id, 'jpg'), resourceType: 'image' });
+  const twoVideos = [video('v1'), video('v2')];
+
+  it('rejects more videos than YouTube takes when no item is picked', async () => {
+    const result = await parsePublishRequest({ text: 'hi', youtubeChannels: ['yt1'], media: twoVideos });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toBe('YouTube takes at most 1 video per post. Choose which media to send.');
+  });
+
+  it('accepts a pick within the limit and keeps it', async () => {
+    const result = await parsePublishRequest({
+      text: 'hi',
+      youtubeChannels: ['yt1'],
+      media: twoVideos,
+      mediaSelection: { youtube: ['v2'] },
+    });
+
+    expect(result.success).toBe(true);
+    expect(result.data?.mediaSelection).toEqual({ youtube: ['v2'] });
+  });
+
+  it('rejects a pick that is still over the limit', async () => {
+    const result = await parsePublishRequest({
+      text: 'hi',
+      youtubeChannels: ['yt1'],
+      media: twoVideos,
+      mediaSelection: { youtube: ['v1', 'v2'] },
+    });
+
+    expect(result.success).toBe(false);
+  });
+
+  it('accepts a kind selection that leaves the over-limit kind out', async () => {
+    const images = Array.from({ length: 5 }, (_, i) => image(`i${i}`));
+    const result = await parsePublishRequest({
+      text: 'hi',
+      xAccounts: ['x1'],
+      media: images,
+      contentSelection: { twitter: ['text'] },
+    });
+
+    expect(result.success).toBe(true);
+  });
+
+  it('ignores platforms the request does not post to', async () => {
+    const result = await parsePublishRequest({ text: 'hi', facebookPages: ['p1'], media: twoVideos });
+
+    expect(result.success).toBe(true);
+  });
+});
+
 describe('parsePublishRequest media', () => {
   const thumbnail = { publicId: 'thumb1', publicUrl: `https://mb.example/media/${'t'.repeat(22)}.jpg` };
   const item = (resourceType: 'image' | 'video', extra: object) => ({

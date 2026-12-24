@@ -184,7 +184,9 @@ describe('reading our own media', () => {
 
     const files = await readMediaFiles([cat]);
 
-    expect(files).toEqual([{ buffer: Buffer.from(JPEG), filename: 'cat.jpg', mimetype: 'image/jpeg' }]);
+    expect(files).toEqual([
+      { buffer: Buffer.from(JPEG), filename: 'cat.jpg', mimetype: 'image/jpeg', publicId: cat.publicId },
+    ]);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
 

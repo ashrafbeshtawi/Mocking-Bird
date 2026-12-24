@@ -20,6 +20,7 @@ async function readMediaFile(item: MediaInfo): Promise<MediaFile> {
     filename: item.originalFilename,
     // fetchMedia sets the type of every file it returns
     mimetype: response.headers.get('content-type')!,
+    publicId: item.publicId,
     ...(item.thumbnail && { thumbnailUrl: item.thumbnail.publicUrl }),
   };
 }
