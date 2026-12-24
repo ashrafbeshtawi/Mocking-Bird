@@ -3,6 +3,7 @@ import { createLogger } from '@/lib/logger';
 import { MediaInfo } from '@/lib/publish/types';
 import { fetchMedia } from '@/lib/media/files';
 import { THUMBNAIL_RETRY_DELAYS_MS, ThumbnailError, isRetryableStatus, retryThumbnail } from './thumbnailRetry';
+import { fetchWithTimeout } from './http';
 
 const logger = createLogger('LinkedInPublisher');
 
@@ -118,7 +119,7 @@ export class LinkedInPublisher {
       mediaUrns = await Promise.all(media.map((m) => this.uploadImage(token.access_token, author, m.publicUrl)));
     }
 
-    const response = await fetch(`${API_BASE}/posts`, {
+    const response = await fetchWithTimeout(`${API_BASE}/posts`, {
       method: 'POST',
       headers: { ...this.headers(token.access_token), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -137,7 +138,7 @@ export class LinkedInPublisher {
   }
 
   private async uploadImage(accessToken: string, owner: string, imageUrl: string): Promise<string> {
-    const init = await fetch(`${API_BASE}/images?action=initializeUpload`, {
+    const init = await fetchWithTimeout(`${API_BASE}/images?action=initializeUpload`, {
       method: 'POST',
       headers: { ...this.headers(accessToken), 'Content-Type': 'application/json' },
       body: JSON.stringify({ initializeUploadRequest: { owner } }),
@@ -148,7 +149,7 @@ export class LinkedInPublisher {
     const image = await fetchMedia(imageUrl);
     if (!image.ok) throw new Error(`Could not download image ${imageUrl} (HTTP ${image.status})`);
 
-    const upload = await fetch(value.uploadUrl, {
+    const upload = await fetchWithTimeout(value.uploadUrl, {
       method: 'PUT',
       headers: { Authorization: `Bearer ${accessToken}` },
       body: await image.arrayBuffer(),
@@ -173,7 +174,7 @@ export class LinkedInPublisher {
     if (!download.ok) throw new Error(`Could not download video ${videoUrl} (HTTP ${download.status})`);
     const bytes = new Uint8Array(await download.arrayBuffer());
 
-    const init = await fetch(`${API_BASE}/videos?action=initializeUpload`, {
+    const init = await fetchWithTimeout(`${API_BASE}/videos?action=initializeUpload`, {
       method: 'POST',
       headers: { ...this.headers(accessToken), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -192,7 +193,7 @@ export class LinkedInPublisher {
 
     const uploadedPartIds: string[] = [];
     for (const { uploadUrl, firstByte, lastByte } of value.uploadInstructions) {
-      const part = await fetch(uploadUrl, {
+      const part = await fetchWithTimeout(uploadUrl, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/octet-stream' },
         body: bytes.subarray(firstByte, lastByte + 1),
@@ -221,7 +222,7 @@ export class LinkedInPublisher {
       }
     }
 
-    const finalize = await fetch(`${API_BASE}/videos?action=finalizeUpload`, {
+    const finalize = await fetchWithTimeout(`${API_BASE}/videos?action=finalizeUpload`, {
       method: 'POST',
       headers: { ...this.headers(accessToken), 'Content-Type': 'application/json' },
       body: JSON.stringify({
@@ -240,7 +241,7 @@ export class LinkedInPublisher {
     if (!image.ok) {
       throw new ThumbnailError(`Could not download the thumbnail (HTTP ${image.status})`, isRetryableStatus(image.status));
     }
-    const upload = await fetch(uploadUrl, {
+    const upload = await fetchWithTimeout(uploadUrl, {
       method: 'PUT',
       headers: { 'media-type-family': 'STILLIMAGE', 'Content-Type': 'application/octet-stream' },
       body: await image.arrayBuffer(),
@@ -254,7 +255,7 @@ export class LinkedInPublisher {
   private async waitForVideo(accessToken: string, videoUrn: string): Promise<void> {
     const deadline = Date.now() + VIDEO_PROCESSING_TIMEOUT_MS;
     while (Date.now() < deadline) {
-      const response = await fetch(`${API_BASE}/videos/${encodeURIComponent(videoUrn)}`, {
+      const response = await fetchWithTimeout(`${API_BASE}/videos/${encodeURIComponent(videoUrn)}`, {
         headers: this.headers(accessToken),
       });
       if (!response.ok) throw await this.apiError(response, 'read video status');

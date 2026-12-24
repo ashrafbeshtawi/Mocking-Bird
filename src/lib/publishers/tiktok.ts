@@ -2,6 +2,7 @@ import { Pool } from 'pg';
 import { createLogger } from '@/lib/logger';
 import { MediaInfo } from '@/lib/publish/types';
 import { parseOwnMediaUrl } from '@/lib/media/files';
+import { fetchWithTimeout } from './http';
 import {
   TIKTOK_API_URL,
   TIKTOK_REVOKE_URL,
@@ -84,7 +85,7 @@ function checkPhotos(photos: MediaInfo[]): void {
 export async function refreshTikTokToken(
   refreshToken: string
 ): Promise<{ access_token: string; refresh_token: string; expires_in: number } | null> {
-  const response = await fetch(TIKTOK_TOKEN_URL, {
+  const response = await fetchWithTimeout(TIKTOK_TOKEN_URL, {
     method: 'POST',
     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
     body: new URLSearchParams({
@@ -116,7 +117,7 @@ export async function revokeTikTokTokens(
           ? token.access_token
           : (await refreshTikTokToken(token.refresh_token))?.access_token;
         if (!accessToken) return;
-        const response = await fetch(TIKTOK_REVOKE_URL, {
+        const response = await fetchWithTimeout(TIKTOK_REVOKE_URL, {
           method: 'POST',
           headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
           body: new URLSearchParams({
@@ -267,7 +268,7 @@ export class TikTokPublisher {
 
   /** POSTs JSON to a TikTok API path and returns its data, or throws TikTok's error. */
   private async call<T>(accessToken: string, path: string, body: object, action: string): Promise<T> {
-    const response = await fetch(`${TIKTOK_API_URL}${path}`, {
+    const response = await fetchWithTimeout(`${TIKTOK_API_URL}${path}`, {
       method: 'POST',
       headers: { Authorization: `Bearer ${accessToken}`, 'Content-Type': 'application/json; charset=UTF-8' },
       body: JSON.stringify(body),
